@@ -30,3 +30,7 @@ data class OhlcPoint(
         close: Float = this.close,
     ): OhlcPoint = OhlcPoint(label, x, open, high, low, close, volume)
 }
+
+internal fun OhlcPoint.hasValidOhlcSemantics(): Boolean =
+    x.isFinite() && open.isFinite() && high.isFinite() && low.isFinite() && close.isFinite() &&
+        low <= high && open in low..high && close in low..high

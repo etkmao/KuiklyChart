@@ -15,37 +15,285 @@ import com.tencent.kuikly.core.views.View
 import com.tencent.kuiklybase.chart.config.ChartTheme
 import com.tencent.kuiklybase.chart.config.StockThemePreset
 import com.tencent.kuiklybase.chart.config.resolveStockTheme
-import com.tencent.kuiklybase.chart.core.resolveDynamicXAxisTickCount
+import com.tencent.kuiklybase.chart.core.AxisLabelWidthCache
+import com.tencent.kuiklybase.chart.core.cartesian.AxisTickCandidate
+import com.tencent.kuiklybase.chart.core.cartesian.AxisTickDomain
+import com.tencent.kuiklybase.chart.core.cartesian.AxisTickPlanInput
+import com.tencent.kuiklybase.chart.core.cartesian.AxisTickPlanner
+import com.tencent.kuiklybase.chart.core.cartesian.PlannedAxisTick
 import com.tencent.kuiklybase.chart.core.withAlpha
 import com.tencent.kuiklybase.chart.model.ChartDataPoint
 import com.tencent.kuiklybase.chart.model.ChartSlice
 import com.tencent.kuiklybase.chart.model.OhlcPoint
+import com.tencent.kuiklybase.chart.model.hasValidOhlcSemantics
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-internal fun sampleAdvancedAxisLabelIndices(
-    labels: List<String>,
-    availableWidth: Float,
+internal data class AdvancedAxisLabel(val sourceIndex: Int, val text: String)
+
+internal fun slotCenteredAdvancedAxisBounds(firstSourceIndex: Int, lastSourceIndex: Int): Pair<Float, Float> =
+    firstSourceIndex - 0.5f to lastSourceIndex + 0.5f
+
+internal fun continuousAdvancedAxisBounds(count: Int, viewportStart: Float, viewportEnd: Float): Pair<Float, Float> {
+    val lastIndex = (count - 1).coerceAtLeast(0)
+    return viewportStart * lastIndex to viewportEnd * lastIndex
+}
+
+internal enum class StockViewportMode { SLOT, CONTINUOUS }
+
+internal data class StockViewportMapping(
+    val mode: StockViewportMode,
+    val count: Int,
+    val start: Float,
+    val end: Float,
+    val visibleSourceIndices: IntRange,
+) {
+    val renderSourceIndices: IntRange
+        get() = when {
+            count <= 0 -> IntRange.EMPTY
+            mode == StockViewportMode.SLOT -> visibleSourceIndices
+            count == 1 -> 0..0
+            else -> {
+                val lastIndex = count - 1
+                floor(start * lastIndex).toInt().coerceIn(0, lastIndex)..
+                    ceil(end * lastIndex).toInt().coerceIn(0, lastIndex)
+            }
+        }
+
+    val axisBounds: Pair<Float, Float>
+        get() = when {
+            mode == StockViewportMode.SLOT -> slotCenteredAdvancedAxisBounds(
+                visibleSourceIndices.firstOrNull() ?: 0,
+                visibleSourceIndices.lastOrNull() ?: 0,
+            )
+            else -> continuousAdvancedAxisBounds(count, start, end)
+        }
+
+    fun containsSourceIndex(index: Int): Boolean = index in visibleSourceIndices
+
+    fun sourceIndexAtPlotRatio(plotRatio: Float): Int {
+        if (visibleSourceIndices.isEmpty()) return -1
+        val ratio = plotRatio.coerceIn(0f, 1f)
+        return when (mode) {
+            StockViewportMode.SLOT -> {
+                val slot = (ratio * visibleSourceIndices.count()).toInt()
+                    .coerceIn(0, visibleSourceIndices.count() - 1)
+                visibleSourceIndices.first + slot
+            }
+            StockViewportMode.CONTINUOUS -> {
+                val lastIndex = (count - 1).coerceAtLeast(0)
+                ((start + (end - start) * ratio) * lastIndex).roundToInt()
+                    .coerceIn(visibleSourceIndices.first, visibleSourceIndices.last)
+            }
+        }
+    }
+
+    fun plotRatioForSourceIndex(index: Int): Float {
+        if (count <= 1) return 0.5f
+        return when (mode) {
+            StockViewportMode.SLOT ->
+                (index - visibleSourceIndices.first + 0.5f) / visibleSourceIndices.count().coerceAtLeast(1)
+            StockViewportMode.CONTINUOUS ->
+                (index / (count - 1f) - start) / (end - start).coerceAtLeast(0.0001f)
+        }
+    }
+}
+
+internal fun stockViewportMapping(
+    kind: AdvancedChartKind,
+    count: Int,
+    start: Float,
+    end: Float,
+): StockViewportMapping {
+    val mode = when (kind) {
+        AdvancedChartKind.OHLC,
+        AdvancedChartKind.RENKO,
+        AdvancedChartKind.POINT_FIGURE,
+        -> StockViewportMode.SLOT
+        else -> StockViewportMode.CONTINUOUS
+    }
+    if (count <= 0) return StockViewportMapping(mode, 0, 0f, 1f, IntRange.EMPTY)
+    val normalized = normalizeStockViewport(start, end, 0.01f)
+    val visibleRange = if (mode == StockViewportMode.SLOT) {
+        visibleStockIndexRange(count, normalized.start, normalized.endInclusive)
+    } else if (count == 1) {
+        0..0
+    } else {
+        val lastIndex = count - 1
+        val first = ceil(normalized.start * lastIndex).toInt().coerceIn(0, lastIndex)
+        val last = floor(normalized.endInclusive * lastIndex).toInt().coerceIn(0, lastIndex)
+        if (first <= last) {
+            first..last
+        } else {
+            IntRange.EMPTY
+        }
+    }
+    return StockViewportMapping(mode, count, normalized.start, normalized.endInclusive, visibleRange)
+}
+
+internal fun visibleStockValueBounds(
+    mapping: StockViewportMapping,
+    lowerValues: List<Float>,
+    upperValues: List<Float> = lowerValues,
+): Pair<Float, Float>? {
+    if (mapping.count <= 0) return null
+    var minimum = Float.POSITIVE_INFINITY
+    var maximum = Float.NEGATIVE_INFINITY
+    fun include(lower: Float?, upper: Float?) {
+        if (lower != null && lower.isFinite()) minimum = minOf(minimum, lower)
+        if (upper != null && upper.isFinite()) maximum = maxOf(maximum, upper)
+    }
+    fun interpolate(values: List<Float>, position: Float): Float? {
+        if (values.isEmpty()) return null
+        if (values.size == 1) return values[0]
+        val clamped = position.coerceIn(0f, values.lastIndex.toFloat())
+        val leftIndex = floor(clamped).toInt()
+        val rightIndex = ceil(clamped).toInt()
+        val left = values.getOrNull(leftIndex) ?: return null
+        val right = values.getOrNull(rightIndex) ?: return null
+        return left + (right - left) * (clamped - leftIndex)
+    }
+    if (mapping.mode == StockViewportMode.CONTINUOUS) {
+        val lastIndex = (mapping.count - 1).coerceAtLeast(0)
+        listOf(mapping.start * lastIndex, mapping.end * lastIndex).forEach { position ->
+            include(interpolate(lowerValues, position), interpolate(upperValues, position))
+        }
+    }
+    mapping.visibleSourceIndices.forEach { index ->
+        val lower = lowerValues.getOrNull(index) ?: return@forEach
+        val upper = upperValues.getOrNull(index) ?: return@forEach
+        include(lower, upper)
+    }
+    return if (minimum.isFinite() && maximum.isFinite()) minimum to maximum else null
+}
+
+internal fun visibleFiniteStockRuns(
+    mapping: StockViewportMapping,
+    items: List<ChartDataPoint>,
+): List<List<IndexedValue<ChartDataPoint>>> {
+    val runs = mutableListOf<MutableList<IndexedValue<ChartDataPoint>>>()
+    mapping.renderSourceIndices.forEach { index ->
+        val item = items.getOrNull(index)
+        if (item == null || !item.x.isFinite() || !item.y.isFinite()) {
+            if (runs.lastOrNull()?.isNotEmpty() == true) runs.add(mutableListOf())
+        } else {
+            if (runs.isEmpty()) runs.add(mutableListOf())
+            runs.last() += IndexedValue(index, item)
+        }
+    }
+    return runs.filter { it.isNotEmpty() }
+}
+
+private fun dataPointIsFinite(point: ChartDataPoint?): Boolean =
+    point != null && point.x.isFinite() && point.y.isFinite()
+
+internal fun kagiVisibleValueBounds(
+    mapping: StockViewportMapping,
+    values: List<Float>,
+): ClosedFloatingPointRange<Float> {
+    val segmentCount = minOf(mapping.count, values.size) - 1
+    if (segmentCount <= 0 || mapping.count <= 1) return 0f..1f
+    val lastSourceIndex = mapping.count - 1f
+    val viewportStart = minOf(mapping.start, mapping.end) * lastSourceIndex
+    val viewportEnd = maxOf(mapping.start, mapping.end) * lastSourceIndex
+    var minimum = Float.POSITIVE_INFINITY
+    var maximum = Float.NEGATIVE_INFINITY
+
+    fun include(value: Float) {
+        if (!value.isFinite()) return
+        minimum = minOf(minimum, value)
+        maximum = maxOf(maximum, value)
+    }
+
+    for (index in 0 until segmentCount) {
+        if (!values[index].isFinite() || !values[index + 1].isFinite()) continue
+        val segmentStart = index.toFloat()
+        val segmentEnd = index + 1f
+        if (segmentStart in viewportStart..viewportEnd) {
+            include(values[index])
+            include(values[index + 1])
+        }
+        if (segmentStart <= viewportEnd && segmentEnd >= viewportStart) {
+            include(values[index + 1])
+        }
+    }
+    if (!minimum.isFinite() || !maximum.isFinite()) return 0f..1f
+
+    val minimumDouble = minimum.toDouble()
+    val maximumDouble = maximum.toDouble()
+    val span = maximumDouble - minimumDouble
+    val padding = if (span.isFinite() && span > 0.0) {
+        (span * 0.05).coerceAtLeast(1e-3)
+    } else {
+        (kotlin.math.abs(minimumDouble) * 0.05).coerceAtLeast(1e-3)
+    }
+    val floatLimit = Float.MAX_VALUE.toDouble()
+    val paddedMinimum = (minimumDouble - padding).coerceIn(-floatLimit, floatLimit).toFloat()
+    val paddedMaximum = (maximumDouble + padding).coerceIn(-floatLimit, floatLimit).toFloat()
+    return minOf(paddedMinimum, paddedMaximum)..maxOf(paddedMinimum, paddedMaximum)
+}
+
+internal enum class StockSelectionVisibility { NONE, VISIBLE, HIDDEN, INVALID }
+
+internal fun stockSelectionVisibility(
+    selectedIndex: Int,
+    dataSize: Int,
+    mapping: StockViewportMapping,
+): StockSelectionVisibility = when {
+    selectedIndex < 0 -> StockSelectionVisibility.NONE
+    selectedIndex >= dataSize -> StockSelectionVisibility.INVALID
+    mapping.containsSourceIndex(selectedIndex) -> StockSelectionVisibility.VISIBLE
+    else -> StockSelectionVisibility.HIDDEN
+}
+
+internal fun planAdvancedAxisLabels(
+    candidates: List<AdvancedAxisLabel>,
+    visibleMin: Float,
+    visibleMax: Float,
+    plotLeft: Float,
+    plotWidth: Float,
     fontSize: Float,
-): List<Int> {
-    if (labels.isEmpty()) return emptyList()
-    val maxCount = resolveDynamicXAxisTickCount(
-        availableWidth = availableWidth,
-        labels = labels,
-        fontSize = fontSize,
-        minimumGap = 8f,
+    widthCache: AxisLabelWidthCache? = null,
+    measureText: (String) -> Float,
+): List<PlannedAxisTick> {
+    if (candidates.isEmpty()) return emptyList()
+    return AxisTickPlanner.plan(
+        AxisTickPlanInput(
+            visibleMin = visibleMin,
+            visibleMax = visibleMax,
+            plotLeft = plotLeft,
+            plotWidth = plotWidth,
+            fontSize = fontSize,
+            minimumGap = 8f,
+            domain = AxisTickDomain.CATEGORY_INDEX,
+            fallbackText = "…",
+            fallbackMeasuredWidth = widthCache?.resolve(fontSize, "…", measureText)
+                ?: (measureText("…") * 1.05f).takeIf { it.isFinite() && it > 0f }
+                ?: fontSize.coerceAtLeast(1f),
+            candidates = candidates.map { candidate ->
+                val visible = candidate.sourceIndex.toFloat() in
+                    minOf(visibleMin, visibleMax)..maxOf(visibleMin, visibleMax)
+                AxisTickCandidate(
+                    candidate.sourceIndex.toFloat(),
+                    candidate.text,
+                    if (visible) {
+                        widthCache?.resolve(fontSize, candidate.text, measureText)
+                            ?: (measureText(candidate.text) * 1.05f).takeIf { it.isFinite() && it > 0f }
+                            ?: fontSize.coerceAtLeast(1f)
+                    } else {
+                        1f
+                    },
+                )
+            },
+        ),
     )
-    if (maxCount >= labels.size) return labels.indices.toList()
-    if (maxCount <= 1) return listOf(0)
-    val step = labels.lastIndex.toFloat() / (maxCount - 1)
-    return (0 until maxCount)
-        .map { index -> (index * step).roundToInt().coerceIn(0, labels.lastIndex) }
-        .distinct()
 }
 
 internal sealed interface AdvancedChartData {
@@ -106,7 +354,7 @@ internal sealed interface AdvancedChartData {
 
     data class Ohlc(val items: List<OhlcPoint>) : AdvancedChartData {
         override val size get() = items.size
-        override fun selection(index: Int) = items.getOrNull(index)?.let {
+        override fun selection(index: Int) = items.getOrNull(index)?.takeIf { it.hasValidOhlcSemantics() }?.let {
             AdvancedChartSelection(
                 AdvancedChartKind.OHLC,
                 index,
@@ -122,14 +370,16 @@ internal sealed interface AdvancedChartData {
         val items: List<ChartDataPoint>,
     ) : AdvancedChartData {
         override val size get() = items.size
-        override fun selection(index: Int) = items.getOrNull(index)?.let {
+        override fun selection(index: Int) = items.getOrNull(index)
+            ?.takeIf { it.x.isFinite() && it.y.isFinite() }
+            ?.let {
             AdvancedChartSelection(kind, index, it.label, it.y)
         }
     }
 
     data class PointFigure(val items: List<PointFigureColumn>) : AdvancedChartData {
         override val size get() = items.size
-        override fun selection(index: Int) = items.getOrNull(index)?.let {
+        override fun selection(index: Int) = items.getOrNull(index)?.takeIf { it.count >= 0 }?.let {
             AdvancedChartSelection(
                 AdvancedChartKind.POINT_FIGURE,
                 index,
@@ -178,12 +428,36 @@ class AdvancedChartView internal constructor(
         )
         viewportStart = normalized.start
         viewportEnd = normalized.endInclusive
+        val data = dataProvider()
+        syncStockSelection(data, stockViewportMapping(kind, data.size, viewportStart, viewportEnd))
         event.onViewportChange?.invoke(viewportStart, viewportEnd)
     }
 
+    private fun syncStockSelection(data: AdvancedChartData, mapping: StockViewportMapping?) {
+        if (!supportsViewport()) return
+        when (stockSelectionVisibility(selectedIndex, data.size, mapping ?: return)) {
+            StockSelectionVisibility.NONE -> tooltip = ""
+            StockSelectionVisibility.HIDDEN -> tooltip = ""
+            StockSelectionVisibility.VISIBLE -> tooltip = data.selection(selectedIndex)
+                ?.let(::formatStockSelection) ?: run {
+                    selectedIndex = -1
+                    event.onSelectionChange?.invoke(null)
+                    ""
+                }
+            StockSelectionVisibility.INVALID -> {
+                selectedIndex = -1
+                tooltip = ""
+                event.onSelectionChange?.invoke(null)
+            }
+        }
+    }
+
     private fun resetViewport() {
-        val ratio = attr.interaction.initialVisibleRatio.coerceIn(0.16f, 1f)
-        updateViewport(1f - ratio, 1f)
+        val viewport = latestAnchoredStockViewport(
+            attr.interaction.initialVisibleRatio,
+            attr.interaction.minimumVisibleRatio,
+        )
+        updateViewport(viewport.start, viewport.endInclusive)
         selectedIndex = -1
         tooltip = ""
         event.onSelectionChange?.invoke(null)
@@ -266,16 +540,24 @@ class AdvancedChartView internal constructor(
                     chart.canvasHeight = height
                     if (!chart.viewportInitialized) {
                         chart.viewportInitialized = true
-                        val ratio = chart.attr.interaction.initialVisibleRatio.coerceIn(
+                        val viewport = latestAnchoredStockViewport(
+                            chart.attr.interaction.initialVisibleRatio,
                             chart.attr.interaction.minimumVisibleRatio,
-                            1f,
                         )
-                        chart.viewportStart = 1f - ratio
+                        chart.viewportStart = viewport.start
+                        chart.viewportEnd = viewport.endInclusive
                     }
+                    val data = chart.dataProvider()
+                    val mapping = if (chart.supportsViewport()) {
+                        stockViewportMapping(chart.kind, data.size, chart.viewportStart, chart.viewportEnd)
+                    } else {
+                        null
+                    }
+                    chart.syncStockSelection(data, mapping)
                     AdvancedChartRenderer.draw(
-                        context, width, height, chart.kind, chart.dataProvider(), chart.resolvedTheme(),
+                        context, width, height, chart.kind, data, chart.resolvedTheme(),
                         chart.selectedIndex, chart.viewportStart, chart.viewportEnd,
-                        chart.attr.interaction.enableCrosshair,
+                        chart.attr.interaction.enableCrosshair, mapping,
                     )
                 }
                 vif({ chart.tooltip.isNotEmpty() }) {
@@ -372,6 +654,8 @@ fun ViewContainer<*, *>.PointFigureChart(provider: () -> ObservableList<PointFig
     advancedChart(AdvancedChartKind.POINT_FIGURE, { AdvancedChartData.PointFigure(provider().toList()) }, init = init)
 
 private object AdvancedChartRenderer {
+    private val axisLabelWidthCache = AxisLabelWidthCache()
+
     fun draw(
         ctx: ContextApi,
         width: Float,
@@ -383,7 +667,13 @@ private object AdvancedChartRenderer {
         viewportStart: Float,
         viewportEnd: Float,
         showCrosshair: Boolean,
+        mapping: StockViewportMapping? = null,
     ) {
+        val stockMapping = mapping ?: if (supportsStockViewport(kind)) {
+            stockViewportMapping(kind, data.size, viewportStart, viewportEnd)
+        } else {
+            null
+        }
         when (kind) {
             AdvancedChartKind.DUAL_AXIS_BAR -> drawDualAxis(ctx, width, height, (data as AdvancedChartData.DualAxis).items, theme, selected)
             AdvancedChartKind.WATERFALL -> drawWaterfall(ctx, width, height, (data as AdvancedChartData.Waterfall).items, theme, selected)
@@ -395,24 +685,24 @@ private object AdvancedChartRenderer {
             AdvancedChartKind.NESTED_PIE -> drawNestedPie(ctx, width, height, (data as AdvancedChartData.NestedPie).items, theme, selected)
             AdvancedChartKind.OHLC -> drawOhlc(
                 ctx, width, height, (data as AdvancedChartData.Ohlc).items, theme, selected,
-                viewportStart, viewportEnd, showCrosshair,
+                stockMapping!!, showCrosshair,
             )
             AdvancedChartKind.STOCK_AREA, AdvancedChartKind.STOCK_LINE -> drawStock(
                 ctx, width, height, (data as AdvancedChartData.Points).items, theme, selected,
-                viewportStart, viewportEnd, area = kind == AdvancedChartKind.STOCK_AREA,
+                stockMapping!!, area = kind == AdvancedChartKind.STOCK_AREA,
                 showCrosshair = showCrosshair,
             )
             AdvancedChartKind.RENKO -> drawRenko(
                 ctx, width, height, (data as AdvancedChartData.Points).items, theme, selected,
-                viewportStart, viewportEnd, showCrosshair,
+                stockMapping!!, showCrosshair,
             )
             AdvancedChartKind.KAGI -> drawKagi(
                 ctx, width, height, (data as AdvancedChartData.Points).items, theme, selected,
-                viewportStart, viewportEnd, showCrosshair,
+                stockMapping!!, showCrosshair,
             )
             AdvancedChartKind.POINT_FIGURE -> drawPointFigure(
                 ctx, width, height, (data as AdvancedChartData.PointFigure).items, theme, selected,
-                viewportStart, viewportEnd, showCrosshair,
+                stockMapping!!, showCrosshair,
             )
         }
     }
@@ -444,10 +734,9 @@ private object AdvancedChartRenderer {
             -> {
                 if (x !in 34f..(width - 12f) || y !in 12f..(height - 30f)) return -1
                 val ratio = ((x - 34f) / (width - 46f).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                val range = visibleStockIndexRange(data.size, viewportStart, viewportEnd)
-                if (range.isEmpty()) return -1
-                val slot = (ratio * range.count()).toInt().coerceIn(0, range.count() - 1)
-                sourceIndexForVisibleSlot(slot, data.size, viewportStart, viewportEnd)
+                stockViewportMapping(kind, data.size, viewportStart, viewportEnd)
+                    .sourceIndexAtPlotRatio(ratio)
+                    .takeIf { data.selection(it) != null } ?: -1
             }
             else -> (((x - 34f) / (width - 46f).coerceAtLeast(1f)) * data.size).toInt().coerceIn(0, data.size - 1)
         }
@@ -538,15 +827,30 @@ private object AdvancedChartRenderer {
         return plot
     }
 
-    private fun drawLabels(ctx: ContextApi, plot: Plot, labels: List<String>, theme: ChartTheme) {
-        if (labels.isEmpty()) return
+    private fun drawLabels(
+        ctx: ContextApi,
+        plot: Plot,
+        candidates: List<AdvancedAxisLabel>,
+        theme: ChartTheme,
+        visibleMin: Float = candidates.firstOrNull()?.sourceIndex?.minus(0.5f) ?: 0f,
+        visibleMax: Float = candidates.lastOrNull()?.sourceIndex?.plus(0.5f) ?: 0f,
+    ) {
+        if (candidates.isEmpty()) return
         val fontSize = theme.fontSize.coerceAtMost(10f)
         ctx.font(fontSize)
         ctx.fillStyle(theme.textColor.toChartColor())
         ctx.textAlign(TextAlign.CENTER)
-        val slot = plot.width / labels.size
-        sampleAdvancedAxisLabelIndices(labels, plot.width, fontSize).forEach { index ->
-            ctx.fillText(labels[index], plot.left + slot * (index + 0.5f), plot.bottom + 14f)
+        planAdvancedAxisLabels(
+            candidates = candidates,
+            visibleMin = visibleMin,
+            visibleMax = visibleMax,
+            plotLeft = plot.left,
+            plotWidth = plot.width,
+            fontSize = fontSize,
+            widthCache = axisLabelWidthCache,
+            measureText = { text -> ctx.measureText(text).width },
+        ).forEach { tick ->
+            ctx.fillText(tick.text, tick.x, plot.bottom + 14f)
         }
     }
 
@@ -568,7 +872,7 @@ private object AdvancedChartRenderer {
             if (index == 0) ctx.moveTo(x, y) else ctx.lineTo(x, y)
         }
         ctx.stroke()
-        drawLabels(ctx, plot, items.map { it.label }, theme)
+        drawLabels(ctx, plot, items.mapIndexed { index, item -> AdvancedAxisLabel(index, item.label) }, theme)
     }
 
     private fun drawWaterfall(ctx: ContextApi, width: Float, height: Float, items: List<WaterfallPoint>, theme: ChartTheme, selected: Int) {
@@ -596,7 +900,7 @@ private object AdvancedChartRenderer {
             ctx.fillRectPath(plot.left + slot * index + slot * 0.18f, top, slot * 0.64f, (bottom - top).coerceAtLeast(2f))
             if (!item.isTotal) running = end
         }
-        drawLabels(ctx, plot, items.map { it.label }, theme)
+        drawLabels(ctx, plot, items.mapIndexed { index, item -> AdvancedAxisLabel(index, item.label) }, theme)
     }
 
     private fun drawHistogram(ctx: ContextApi, width: Float, height: Float, items: List<HistogramBin>, theme: ChartTheme, selected: Int) {
@@ -609,7 +913,7 @@ private object AdvancedChartRenderer {
             ctx.fillStyle((item.color ?: if (index == selected) 0xFFFA8C16 else theme.primaryColor).toChartColor())
             ctx.fillRectPath(plot.left + slot * index, plot.bottom - h, (slot - 1f).coerceAtLeast(1f), h)
         }
-        drawLabels(ctx, plot, items.map { it.label }, theme)
+        drawLabels(ctx, plot, items.mapIndexed { index, item -> AdvancedAxisLabel(index, item.label) }, theme)
     }
 
     private fun drawBullet(ctx: ContextApi, width: Float, height: Float, items: List<BulletChartItem>, theme: ChartTheme, selected: Int) {
@@ -697,20 +1001,27 @@ private object AdvancedChartRenderer {
         items: List<OhlcPoint>,
         theme: ChartTheme,
         selected: Int,
-        viewportStart: Float,
-        viewportEnd: Float,
+        mapping: StockViewportMapping,
         showCrosshair: Boolean,
     ) {
         if (items.isEmpty()) return
         val plot = axes(ctx, width, height, theme)
-        val visibleRange = visibleStockIndexRange(items.size, viewportStart, viewportEnd)
-        val visible = visibleRange.map { index -> index to items[index] }
-        val min = visible.minOf { it.second.low }
-        val max = visible.maxOf { it.second.high }
+        val visibleRange = mapping.visibleSourceIndices
+        val visible = visibleRange.mapNotNull { index ->
+            items.getOrNull(index)?.takeIf { it.hasValidOhlcSemantics() }?.let { index to it }
+        }
+        if (visible.isEmpty()) return
+        val bounds = visibleStockValueBounds(
+            mapping,
+            items.map { if (it.hasValidOhlcSemantics()) it.low else Float.NaN },
+            items.map { if (it.hasValidOhlcSemantics()) it.high else Float.NaN },
+        ) ?: return
+        val min = bounds.first
+        val max = bounds.second
         val range = (max - min).coerceAtLeast(1f)
-        val slot = plot.width / visible.size.coerceAtLeast(1)
-        visible.forEachIndexed { slotIndex, (sourceIndex, item) ->
-            val x = plot.left + slot * (slotIndex + 0.5f)
+        val slot = plot.width / visibleRange.count().coerceAtLeast(1)
+        visible.forEach { (sourceIndex, item) ->
+            val x = plot.left + plot.width * mapping.plotRatioForSourceIndex(sourceIndex)
             fun y(value: Float) = plot.bottom - plot.height * (value - min) / range
             ctx.strokeStyle(
                 (if (sourceIndex == selected) 0xFFFA8C16 else if (item.close >= item.open) theme.upColor else theme.downColor)
@@ -730,27 +1041,37 @@ private object AdvancedChartRenderer {
                 drawHorizontalGuide(ctx, plot, y(item.close), theme.primaryColor)
             }
         }
-        drawLabels(ctx, plot, visible.map { it.second.label }, theme)
+        val axisBounds = mapping.axisBounds
+        drawLabels(
+            ctx, plot, items.mapIndexed { index, item -> AdvancedAxisLabel(index, item.label) }, theme,
+            axisBounds.first, axisBounds.second,
+        )
     }
 
     private fun drawStock(ctx: ContextApi, width: Float, height: Float, items: List<ChartDataPoint>, theme: ChartTheme, selected: Int,
-        viewportStart: Float, viewportEnd: Float, area: Boolean, showCrosshair: Boolean) {
+        mapping: StockViewportMapping, area: Boolean, showCrosshair: Boolean) {
         if (items.isEmpty()) return
-        val plot = axes(ctx, width, height, theme); val visible = visiblePoints(items, viewportStart, viewportEnd)
-        val rawMin = visible.minOf { it.y }; val rawMax = visible.maxOf { it.y }; val pad = (rawMax - rawMin).coerceAtLeast(1f) * 0.12f
-        val min = rawMin - pad; val max = rawMax + pad; val points = items.mapIndexed { index, item ->
-            viewportX(plot, index / (items.size - 1f).coerceAtLeast(1f), viewportStart, viewportEnd) to
-                plot.bottom - plot.height * (item.y - min) / (max - min).coerceAtLeast(1f)
+        val plot = axes(ctx, width, height, theme)
+        val bounds = visibleStockValueBounds(mapping, items.map { if (dataPointIsFinite(it)) it.y else Float.NaN }) ?: return
+        val rawMin = bounds.first; val rawMax = bounds.second; val pad = (rawMax - rawMin).coerceAtLeast(1f) * 0.12f
+        val min = rawMin - pad; val max = rawMax + pad
+        val runs = visibleFiniteStockRuns(mapping, items).map { run ->
+            run.map { indexed ->
+                plot.left + plot.width * mapping.plotRatioForSourceIndex(indexed.index) to
+                    plot.bottom - plot.height * (indexed.value.y - min) / (max - min).coerceAtLeast(1f)
+            }
         }
         withPlotClip(ctx, plot) {
-            if (area) {
-                ctx.beginPath(); ctx.moveTo(points.first().first, plot.bottom); points.forEach { ctx.lineTo(it.first, it.second) }
-                ctx.lineTo(points.last().first, plot.bottom); ctx.closePath(); ctx.fillStyle(Color(theme.primaryColor.withAlpha(0x55))); ctx.fill()
+            runs.forEach { points ->
+                if (area) {
+                    ctx.beginPath(); ctx.moveTo(points.first().first, plot.bottom); points.forEach { ctx.lineTo(it.first, it.second) }
+                    ctx.lineTo(points.last().first, plot.bottom); ctx.closePath(); ctx.fillStyle(Color(theme.primaryColor.withAlpha(0x55))); ctx.fill()
+                }
+                ctx.beginPath(); ctx.strokeStyle(theme.primaryColor.toChartColor()); ctx.lineWidth(theme.lineWidth)
+                points.forEachIndexed { index, point -> if (index == 0) ctx.moveTo(point.first, point.second) else ctx.lineTo(point.first, point.second) }; ctx.stroke()
             }
-            ctx.beginPath(); ctx.strokeStyle(theme.primaryColor.toChartColor()); ctx.lineWidth(theme.lineWidth)
-            points.forEachIndexed { index, point -> if (index == 0) ctx.moveTo(point.first, point.second) else ctx.lineTo(point.first, point.second) }; ctx.stroke()
-            if (showCrosshair) {
-                drawSelectedGuide(ctx, plot, selected, items.size, viewportStart, viewportEnd, theme.primaryColor)
+            if (showCrosshair && mapping.containsSourceIndex(selected) && dataPointIsFinite(items.getOrNull(selected))) {
+                drawSelectedGuide(ctx, plot, selected, mapping, theme.primaryColor)
                 items.getOrNull(selected)?.let { item ->
                     drawHorizontalGuide(
                         ctx,
@@ -761,24 +1082,30 @@ private object AdvancedChartRenderer {
                 }
             }
         }
-        val labelRange = visibleStockIndexRange(items.size, viewportStart, viewportEnd)
-        drawLabels(ctx, plot, labelRange.map { items[it].label }, theme)
+        val axisBounds = mapping.axisBounds
+        drawLabels(
+            ctx, plot, items.mapIndexed { index, item -> AdvancedAxisLabel(index, item.label) }, theme,
+            axisBounds.first, axisBounds.second,
+        )
     }
 
     private fun drawRenko(
         ctx: ContextApi, width: Float, height: Float, items: List<ChartDataPoint>, theme: ChartTheme,
-        selected: Int, viewportStart: Float, viewportEnd: Float, showCrosshair: Boolean,
+        selected: Int, mapping: StockViewportMapping, showCrosshair: Boolean,
     ) {
         if (items.isEmpty()) return
         val plot = axes(ctx, width, height, theme)
-        val visibleRange = visibleStockIndexRange(items.size, viewportStart, viewportEnd)
-        val visible = visibleRange.map { index -> index to items[index] }
-        val min = visible.minOf { it.second.y }; val max = visible.maxOf { it.second.y }; val range = (max - min + 1f).coerceAtLeast(1f)
-        val slot = plot.width / visible.size.coerceAtLeast(1); val brickHeight = plot.height / range
-        visible.forEachIndexed { slotIndex, (sourceIndex, item) ->
-            val up = sourceIndex == 0 || item.y >= items[sourceIndex - 1].y
+        val visibleRange = mapping.visibleSourceIndices
+        val visible = visibleRange.mapNotNull { index -> items.getOrNull(index)?.takeIf(::dataPointIsFinite)?.let { index to it } }
+        if (visible.isEmpty()) return
+        val bounds = visibleStockValueBounds(mapping, items.map { if (dataPointIsFinite(it)) it.y else Float.NaN }) ?: return
+        val min = bounds.first; val max = bounds.second; val range = (max - min + 1f).coerceAtLeast(1f)
+        val slot = plot.width / visibleRange.count().coerceAtLeast(1); val brickHeight = plot.height / range
+        visible.forEach { (sourceIndex, item) ->
+            val previous = items.getOrNull(sourceIndex - 1)?.takeIf(::dataPointIsFinite)
+            val up = previous == null || item.y >= previous.y
             val top = plot.bottom - brickHeight * (item.y - min + 1f)
-            val x = plot.left + slot * slotIndex
+            val x = plot.left + plot.width * mapping.plotRatioForSourceIndex(sourceIndex) - slot / 2f
             ctx.fillStyle((if (sourceIndex == selected) 0xFFFA8C16 else if (up) theme.upColor else theme.downColor).toChartColor())
             ctx.fillRectPath(x + 1f, top, (slot - 2f).coerceAtLeast(1f), brickHeight.coerceAtLeast(2f) - 2f)
             if (showCrosshair && sourceIndex == selected) {
@@ -786,18 +1113,24 @@ private object AdvancedChartRenderer {
                 drawHorizontalGuide(ctx, plot, top + brickHeight / 2f, theme.primaryColor)
             }
         }
-        drawLabels(ctx, plot, visible.map { it.second.label }, theme)
+        val axisBounds = mapping.axisBounds
+        drawLabels(
+            ctx, plot, items.mapIndexed { index, item -> AdvancedAxisLabel(index, item.label) }, theme,
+            axisBounds.first, axisBounds.second,
+        )
     }
 
     private fun drawKagi(ctx: ContextApi, width: Float, height: Float, items: List<ChartDataPoint>, theme: ChartTheme, selected: Int,
-        viewportStart: Float, viewportEnd: Float, showCrosshair: Boolean) {
+        mapping: StockViewportMapping, showCrosshair: Boolean) {
         if (items.size < 2) return
-        val plot = axes(ctx, width, height, theme); val visible = visiblePoints(items, viewportStart, viewportEnd)
-        val min = visible.minOf { it.y }; val max = visible.maxOf { it.y }; val range = (max - min).coerceAtLeast(1f)
+        val plot = axes(ctx, width, height, theme)
+        val bounds = kagiVisibleValueBounds(mapping, items.map { if (dataPointIsFinite(it)) it.y else Float.NaN })
+        val min = bounds.start; val max = bounds.endInclusive; val range = (max - min).coerceAtLeast(1f)
         withPlotClip(ctx, plot) {
-            for (index in 0 until items.lastIndex) {
-                val x1 = viewportX(plot, index / (items.size - 1f), viewportStart, viewportEnd)
-                val x2 = viewportX(plot, (index + 1) / (items.size - 1f), viewportStart, viewportEnd)
+            for (index in mapping.renderSourceIndices.first until mapping.renderSourceIndices.last) {
+                if (!dataPointIsFinite(items.getOrNull(index)) || !dataPointIsFinite(items.getOrNull(index + 1))) continue
+                val x1 = plot.left + plot.width * mapping.plotRatioForSourceIndex(index)
+                val x2 = plot.left + plot.width * mapping.plotRatioForSourceIndex(index + 1)
                 val y1 = plot.bottom - plot.height * (items[index].y - min) / range
                 val y2 = plot.bottom - plot.height * (items[index + 1].y - min) / range
                 val rising = items[index + 1].y >= items[index].y
@@ -805,8 +1138,8 @@ private object AdvancedChartRenderer {
                 ctx.lineWidth(if (rising) theme.lineWidth + 1.5f else theme.lineWidth); ctx.beginPath()
                 ctx.moveTo(x1, y1); ctx.lineTo(x1, y2); ctx.lineTo(x2, y2); ctx.stroke()
             }
-            if (showCrosshair) {
-                drawSelectedGuide(ctx, plot, selected, items.size, viewportStart, viewportEnd, theme.primaryColor)
+            if (showCrosshair && mapping.containsSourceIndex(selected) && dataPointIsFinite(items.getOrNull(selected))) {
+                drawSelectedGuide(ctx, plot, selected, mapping, theme.primaryColor)
                 items.getOrNull(selected)?.let { item ->
                     drawHorizontalGuide(
                         ctx,
@@ -817,22 +1150,26 @@ private object AdvancedChartRenderer {
                 }
             }
         }
-        val labelRange = visibleStockIndexRange(items.size, viewportStart, viewportEnd)
-        drawLabels(ctx, plot, labelRange.map { items[it].label }, theme)
+        val axisBounds = mapping.axisBounds
+        drawLabels(
+            ctx, plot, items.mapIndexed { index, item -> AdvancedAxisLabel(index, item.label) }, theme,
+            axisBounds.first, axisBounds.second,
+        )
     }
 
     private fun drawPointFigure(
         ctx: ContextApi, width: Float, height: Float, items: List<PointFigureColumn>, theme: ChartTheme,
-        selected: Int, viewportStart: Float, viewportEnd: Float, showCrosshair: Boolean,
+        selected: Int, mapping: StockViewportMapping, showCrosshair: Boolean,
     ) {
         if (items.isEmpty()) return
         val plot = axes(ctx, width, height, theme)
-        val visibleRange = visibleStockIndexRange(items.size, viewportStart, viewportEnd)
-        val visible = visibleRange.map { index -> index to items[index] }
-        val maxCount = visible.maxOf { it.second.count }.coerceAtLeast(1); val slot = plot.width / visible.size.coerceAtLeast(1)
+        val visibleRange = mapping.visibleSourceIndices
+        val visible = visibleRange.mapNotNull { index -> items.getOrNull(index)?.takeIf { it.count >= 0 }?.let { index to it } }
+        if (visible.isEmpty()) return
+        val maxCount = visible.maxOf { it.second.count }.coerceAtLeast(1); val slot = plot.width / visibleRange.count().coerceAtLeast(1)
         ctx.font((plot.height / (maxCount + 1)).coerceIn(12f, 18f)); ctx.textAlign(TextAlign.CENTER)
-        visible.forEachIndexed { slotIndex, (sourceIndex, item) ->
-            val x = plot.left + slot * (slotIndex + 0.5f)
+        visible.forEach { (sourceIndex, item) ->
+            val x = plot.left + plot.width * mapping.plotRatioForSourceIndex(sourceIndex)
             ctx.fillStyle((if (sourceIndex == selected) 0xFFFA8C16 else if (item.rising) theme.upColor else theme.downColor).toChartColor())
             repeat(item.count.coerceAtLeast(0)) { row ->
                 ctx.fillText(if (item.rising) "X" else "O", x, plot.bottom - 12f - row * 18f)
@@ -841,21 +1178,22 @@ private object AdvancedChartRenderer {
                 drawVerticalGuide(ctx, plot, x, theme.primaryColor)
             }
         }
-        drawLabels(ctx, plot, visible.map { it.second.label }, theme)
+        val axisBounds = mapping.axisBounds
+        drawLabels(
+            ctx, plot, items.mapIndexed { index, item -> AdvancedAxisLabel(index, item.label) }, theme,
+            axisBounds.first, axisBounds.second,
+        )
     }
 
     private fun drawSelectedGuide(
         ctx: ContextApi,
         plot: Plot,
         selected: Int,
-        count: Int,
-        start: Float,
-        end: Float,
+        mapping: StockViewportMapping,
         color: Long,
     ) {
-        if (selected !in 0 until count) return
-        val x = viewportX(plot, selected / (count - 1f).coerceAtLeast(1f), start, end)
-        if (x !in plot.left..plot.right) return
+        if (!mapping.containsSourceIndex(selected)) return
+        val x = plot.left + plot.width * mapping.plotRatioForSourceIndex(selected)
         drawVerticalGuide(ctx, plot, x, color)
     }
 
@@ -881,15 +1219,6 @@ private object AdvancedChartRenderer {
         ctx.stroke()
         ctx.setLineDash(emptyList())
     }
-
-    private fun visiblePoints(items: List<ChartDataPoint>, start: Float, end: Float): List<ChartDataPoint> {
-        if (items.isEmpty()) return emptyList()
-        val range = visibleStockIndexRange(items.size, start, end)
-        return range.map(items::get)
-    }
-
-    private fun viewportX(plot: Plot, ratio: Float, start: Float, end: Float) =
-        plot.left + plot.width * (ratio - start) / (end - start).coerceAtLeast(0.0001f)
 
     private inline fun withPlotClip(ctx: ContextApi, plot: Plot, draw: () -> Unit) {
         ctx.save(); ctx.beginPath(); ctx.moveTo(plot.left, plot.top); ctx.lineTo(plot.right, plot.top)

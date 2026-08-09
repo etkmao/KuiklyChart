@@ -157,6 +157,37 @@ internal class ChartGestureController(
         )
     }
 
+    fun zoomBy(factor: Float) {
+        if (!interaction.enableScale || !factor.isFinite()) return
+        val safeFactor = factor.coerceIn(0.5f, 2f)
+        val xRange = viewport.xMax - viewport.xMin
+        val yRange = viewport.yMax - viewport.yMin
+        val xCenter = (viewport.xMin + viewport.xMax) * 0.5f
+        val yCenter = (viewport.yMin + viewport.yMax) * 0.5f
+        val newXRange = (xRange / safeFactor).coerceAtLeast(minXSpan())
+        val newYRange = if (interaction.lockY) yRange else (yRange / safeFactor).coerceAtLeast(minYSpan())
+        applyViewport(
+            ChartViewport(
+                xMin = xCenter - newXRange * 0.5f,
+                xMax = xCenter + newXRange * 0.5f,
+                yMin = if (interaction.lockY) viewport.yMin else yCenter - newYRange * 0.5f,
+                yMax = if (interaction.lockY) viewport.yMax else yCenter + newYRange * 0.5f,
+            ),
+        )
+    }
+
+    fun panByRatio(ratio: Float) {
+        if (!interaction.enablePan || !ratio.isFinite()) return
+        val xRange = viewport.xMax - viewport.xMin
+        val delta = xRange * ratio.coerceIn(-1f, 1f)
+        applyViewport(
+            viewport.copy(
+                xMin = viewport.xMin + delta,
+                xMax = viewport.xMax + delta,
+            ),
+        )
+    }
+
     fun zoomToXRange(range: ClosedFloatingPointRange<Float>) {
         val span = abs(range.endInclusive - range.start)
         if (span < minXSpan() * 0.5f) return
@@ -179,8 +210,10 @@ internal class ChartGestureController(
     fun currentViewport(): ChartViewport = viewport
 
     private fun applyViewport(next: ChartViewport, clamp: Boolean = interaction.clampToData) {
-        viewport = if (clamp) clampToBounds(next, defaultViewport, interaction.lockY) else next
-        onViewportChanged(viewport)
+        val resolved = if (clamp) clampToBounds(next, defaultViewport, interaction.lockY) else next
+        if (resolved == viewport) return
+        viewport = resolved
+        onViewportChanged(resolved)
     }
 
     private fun minXSpan(): Float = max((defaultViewport.xMax - defaultViewport.xMin) * 0.02f, 1e-3f)

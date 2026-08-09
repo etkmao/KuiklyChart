@@ -87,8 +87,15 @@ internal object AdvancedDemoData {
 
     fun pointFigure(): List<PointFigureColumn> = (0 until 24).map { index ->
         val count = 3 + (index * 5) % 6
-        PointFigureColumn("P${index + 1}", count, index % 2 == 0)
+        val isX = isXColumn(index)
+        PointFigureColumn("P${index + 1}", count, isX)
     }
+
+    /**
+     * 判断给定索引是否为 X 列（上升列），偶数列为 X 列，奇数列为 O 列。
+     * X 列表示价格上涨，O 列表示价格下跌。
+     */
+    private fun isXColumn(index: Int): Boolean = index % 2 == 0
 
     private val COLORS = listOf(0xFF1677FF, 0xFF36CFC9, 0xFF52C41A, 0xFFFFA940, 0xFF9254DE, 0xFFFF4D4F)
 }

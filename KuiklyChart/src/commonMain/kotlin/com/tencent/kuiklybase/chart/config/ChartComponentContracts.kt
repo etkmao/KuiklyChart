@@ -10,8 +10,23 @@ import com.tencent.kuiklybase.chart.model.ChartSlice
 import com.tencent.kuiklybase.chart.model.ChartViewport
 import com.tencent.kuiklybase.chart.model.RadarDimension
 
+enum class ChartViewportCommand {
+    NONE,
+    ZOOM_IN,
+    ZOOM_OUT,
+    PAN_LEFT,
+    PAN_RIGHT,
+    RESET,
+}
+
+data class ChartViewportRequest(
+    val sequence: Int = 0,
+    val command: ChartViewportCommand = ChartViewportCommand.NONE,
+)
+
 open class CartesianChartAttr : ComposeAttr() {
     var title by observable("")
+    var viewportRequest by observable(ChartViewportRequest())
     val xAxis = ChartAxisConfig()
     val yAxis = ChartAxisConfig()
     val grid = ChartGridConfig()
@@ -119,7 +134,108 @@ data class StockAverageLine(
     val period: Int,
     val color: Long,
     val label: String = "MA$period",
+) {
+    init {
+        require(period > 0) { "period must be positive" }
+    }
+}
+
+enum class StockPriceDisplayMode { CANDLE, LINE }
+
+enum class StockMainIndicator { BARE_K, MA, BOLL, EXPMA, BBI, ENE }
+
+enum class StockAuxiliaryIndicator { NONE, VOLUME, AMOUNT, MACD, KDJ, RSI, WR, BBD }
+
+enum class StockPaneSlot { FIRST, SECOND }
+
+internal data class StockPaneRenderConfig(
+    val show: Boolean,
+    val heightRatio: Float,
+    val indicator: StockAuxiliaryIndicator,
 )
+
+internal data class StockRenderConfig(
+    val revision: Int,
+    val priceDisplayMode: StockPriceDisplayMode,
+    val mainIndicator: StockMainIndicator,
+    val firstPane: StockPaneRenderConfig,
+    val secondPane: StockPaneRenderConfig,
+    val panesCollapsed: Boolean,
+    val candleWidthRatio: Float,
+    val preset: StockThemePreset,
+)
+
+fun StockPaneSlot.allowedIndicators(): Set<StockAuxiliaryIndicator> = when (this) {
+    StockPaneSlot.FIRST -> setOf(
+        StockAuxiliaryIndicator.VOLUME,
+        StockAuxiliaryIndicator.MACD,
+        StockAuxiliaryIndicator.AMOUNT,
+    )
+    StockPaneSlot.SECOND -> setOf(
+        StockAuxiliaryIndicator.MACD,
+        StockAuxiliaryIndicator.KDJ,
+        StockAuxiliaryIndicator.RSI,
+        StockAuxiliaryIndicator.WR,
+        StockAuxiliaryIndicator.BBD,
+    )
+}
+
+class StockAuxiliaryPaneConfig(private val slot: StockPaneSlot) {
+    internal var onRenderConfigChanged: (() -> Unit)? = null
+
+    private var showValue = false
+    var show: Boolean
+        get() = showValue
+        set(value) {
+            if (value == showValue) return
+            showValue = value
+            onRenderConfigChanged?.invoke()
+        }
+
+    private var heightRatioValue = 0.2f
+    var heightRatio: Float
+        get() = heightRatioValue
+        set(value) {
+            val sanitized = if (!value.isFinite() || value <= 0f) 0.2f else value.coerceIn(0.05f, 0.45f)
+            if (sanitized == heightRatioValue) return
+            heightRatioValue = sanitized
+            onRenderConfigChanged?.invoke()
+        }
+
+    private var indicatorValue = StockAuxiliaryIndicator.NONE
+    var indicator: StockAuxiliaryIndicator
+        get() = indicatorValue
+        set(value) {
+            val sanitized = if (value == StockAuxiliaryIndicator.NONE || value in slot.allowedIndicators()) {
+                value
+            } else {
+                StockAuxiliaryIndicator.NONE
+            }
+            if (sanitized == indicatorValue) return
+            indicatorValue = sanitized
+            onRenderConfigChanged?.invoke()
+        }
+
+    internal fun renderConfig(): StockPaneRenderConfig = StockPaneRenderConfig(show, heightRatio, indicator)
+}
+
+class StockCurrentPriceLineConfig {
+    var show: Boolean = true
+    var showLabel: Boolean = true
+    var color: Long? = null
+    var lineWidth: Float = 1f
+        set(value) {
+            field = if (!value.isFinite() || value <= 0f) 1f else value.coerceAtMost(12f)
+        }
+    var dashLength: Float = 4f
+        set(value) {
+            field = if (!value.isFinite() || value <= 0f) 4f else value.coerceAtMost(100f)
+        }
+    var dashGap: Float = 3f
+        set(value) {
+            field = if (!value.isFinite() || value < 0f) 3f else value.coerceAtMost(100f)
+        }
+}
 
 class StockMovingAverageConfig {
     var show: Boolean = false
@@ -135,6 +251,9 @@ class StockMovingAverageConfig {
 class StockVolumePanelConfig {
     var show: Boolean = false
     var heightRatio: Float = 0.24f
+        set(value) {
+            field = if (value.isFinite()) value.coerceIn(0.16f, 0.4f) else 0.24f
+        }
     val averageLines = mutableListOf<StockAverageLine>()
 
     fun average(period: Int, color: Long, label: String = "VMA$period") {
@@ -145,25 +264,99 @@ class StockVolumePanelConfig {
 }
 
 class StockChartAttr : CartesianChartAttr() {
-    var candleWidthRatio: Float = 0.6f
-    var preset: StockThemePreset = StockThemePreset.LIGHT
+    private var candleWidthRatioValue = 0.6f
+    var candleWidthRatio: Float
+        get() = candleWidthRatioValue
+        set(value) {
+            val sanitized = if (value.isFinite()) value.coerceIn(0.1f, 1f) else 0.6f
+            if (sanitized == candleWidthRatioValue) return
+            candleWidthRatioValue = sanitized
+            refreshRenderConfig()
+        }
+
+    private var presetValue = StockThemePreset.LIGHT
+    var preset: StockThemePreset
+        get() = presetValue
+        set(value) {
+            if (value == presetValue) return
+            presetValue = value
+            refreshRenderConfig()
+        }
+
+    private var priceDisplayModeValue = StockPriceDisplayMode.CANDLE
+    var priceDisplayMode: StockPriceDisplayMode
+        get() = priceDisplayModeValue
+        set(value) {
+            if (value == priceDisplayModeValue) return
+            priceDisplayModeValue = value
+            refreshRenderConfig()
+        }
+
+    private var mainIndicatorValue = StockMainIndicator.BARE_K
+    var mainIndicator: StockMainIndicator
+        get() = mainIndicatorValue
+        set(value) {
+            if (value == mainIndicatorValue) return
+            mainIndicatorValue = value
+            refreshRenderConfig()
+        }
+
+    val firstPane = StockAuxiliaryPaneConfig(StockPaneSlot.FIRST)
+    val secondPane = StockAuxiliaryPaneConfig(StockPaneSlot.SECOND)
+
+    private var panesCollapsedValue = false
+    var panesCollapsed: Boolean
+        get() = panesCollapsedValue
+        set(value) {
+            if (value == panesCollapsedValue) return
+            panesCollapsedValue = value
+            refreshRenderConfig()
+        }
+
+    internal var renderConfig by observable(buildRenderConfig(0))
+        private set
+    val currentPriceLine = StockCurrentPriceLineConfig()
     val movingAverages = StockMovingAverageConfig()
     val volumePanel = StockVolumePanelConfig()
+
+    fun firstPane(block: StockAuxiliaryPaneConfig.() -> Unit) = firstPane.apply(block)
+
+    fun secondPane(block: StockAuxiliaryPaneConfig.() -> Unit) = secondPane.apply(block)
+
+    fun currentPriceLine(block: StockCurrentPriceLineConfig.() -> Unit) = currentPriceLine.apply(block)
 
     fun movingAverages(block: StockMovingAverageConfig.() -> Unit) = movingAverages.apply(block)
 
     fun volumePanel(block: StockVolumePanelConfig.() -> Unit) = volumePanel.apply(block)
 
     init {
+        firstPane.onRenderConfigChanged = ::refreshRenderConfig
+        secondPane.onRenderConfigChanged = ::refreshRenderConfig
         interaction.enableLongPressInspect = true
         interaction.enablePan = true
         interaction.enableScale = true
         interaction.enableReset = true
         interaction.enableCrosshair = true
         interaction.lockY = true
-        interaction.clampToData = false
+        interaction.clampToData = true
         interaction.initialVisibleRatio = 0.55f
         interaction.initialVisibleAnchor = VisibleAnchor.END
+    }
+
+    private fun buildRenderConfig(revision: Int): StockRenderConfig = StockRenderConfig(
+        revision = revision,
+        priceDisplayMode = priceDisplayMode,
+        mainIndicator = mainIndicator,
+        firstPane = firstPane.renderConfig(),
+        secondPane = secondPane.renderConfig(),
+        panesCollapsed = panesCollapsed,
+        candleWidthRatio = candleWidthRatio,
+        preset = preset,
+    )
+
+    private fun refreshRenderConfig() {
+        val next = buildRenderConfig(renderConfig.revision + 1)
+        if (next.copy(revision = renderConfig.revision) != renderConfig) renderConfig = next
     }
 }
 

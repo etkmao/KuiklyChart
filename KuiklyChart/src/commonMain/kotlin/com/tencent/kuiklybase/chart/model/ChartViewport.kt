@@ -105,7 +105,7 @@ data class ChartViewport(
             var yMin = Float.POSITIVE_INFINITY
             var yMax = Float.NEGATIVE_INFINITY
             points.forEach { p ->
-                if (!p.x.isFinite()) return@forEach
+                if (!p.hasValidOhlcSemantics()) return@forEach
                 xMin = minOf(xMin, p.x)
                 xMax = maxOf(xMax, p.x)
                 yMin = minOf(yMin, p.low, p.open, p.close)

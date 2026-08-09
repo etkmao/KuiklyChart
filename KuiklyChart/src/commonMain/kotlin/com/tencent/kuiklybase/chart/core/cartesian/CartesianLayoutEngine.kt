@@ -15,7 +15,7 @@ data class CartesianLayout(
 )
 
 object CartesianLayoutEngine {
-    private const val AXIS_PADDING_LEFT = 40f
+    private const val AXIS_PADDING_LEFT = 50f
     private const val AXIS_PADDING_BOTTOM = 28f
     private const val AXIS_PADDING_TOP = 8f
     private const val AXIS_PADDING_RIGHT = 12f

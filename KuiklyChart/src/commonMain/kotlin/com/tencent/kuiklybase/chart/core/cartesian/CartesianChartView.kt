@@ -237,7 +237,17 @@ internal fun resolveViewportAfterDataChange(
     current: ChartViewport,
     newDefault: ChartViewport,
     hasUserViewportOverride: Boolean,
-): ChartViewport = if (hasUserViewportOverride) current else newDefault
+    newBounds: ChartViewport = newDefault,
+    clampToData: Boolean = false,
+    lockY: Boolean = false,
+): ChartViewport {
+    if (!hasUserViewportOverride) return newDefault
+    return if (clampToData) {
+        ChartGestureController.clampToBounds(current, newBounds, lockY)
+    } else {
+        current
+    }
+}
 
 internal fun resolveCartesianSelectionCrosshair(
     series: List<ChartSeries>,

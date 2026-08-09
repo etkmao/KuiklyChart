@@ -11,6 +11,12 @@ import com.tencent.kuiklybase.chart.config.AreaMode
 import com.tencent.kuiklybase.chart.core.cartesian.CartesianLayout
 import com.tencent.kuiklybase.chart.core.cartesian.CartesianScale
 import com.tencent.kuiklybase.chart.core.cartesian.PlotRect
+import com.tencent.kuiklybase.chart.core.cartesian.AxisTickCandidate
+import com.tencent.kuiklybase.chart.core.cartesian.AxisTickDomain
+import com.tencent.kuiklybase.chart.core.cartesian.AxisTickPlanInput
+import com.tencent.kuiklybase.chart.core.cartesian.AxisTickPlanner
+import com.tencent.kuiklybase.chart.core.cartesian.PlannedAxisTick
+import com.tencent.kuiklybase.chart.core.cartesian.numericNiceStep
 import com.tencent.kuiklybase.chart.core.polar.PolarScale
 import com.tencent.kuiklybase.chart.model.ChartDataPoint
 import com.tencent.kuiklybase.chart.model.ChartSelection
@@ -20,13 +26,227 @@ import com.tencent.kuiklybase.chart.model.ChartViewport
 import com.tencent.kuiklybase.chart.model.OhlcPoint
 import com.tencent.kuiklybase.chart.model.RadarDimension
 import com.tencent.kuiklybase.chart.model.RadarSeries
+import com.tencent.kuiklybase.chart.model.hasValidOhlcSemantics
+import com.tencent.kuiklybase.chart.stock.StockLineResult
+import com.tencent.kuiklybase.chart.stock.stockLineData
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.round
 import kotlin.math.sin
 
 /** 轴刻度：数据坐标 + 展示文案（类别轴优先用 [ChartDataPoint.label]）。 */
 internal data class AxisTick(val value: Float, val text: String)
+
+internal data class StockHistogramBar(val x: Float, val value: Float)
+
+internal data class StockHistogramPixelBar(
+    val sourceX: Float,
+    val value: Float,
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+)
+
+internal data class StockLineData(
+    val sourceX: List<Float>,
+    val values: List<Float?>,
+)
+
+internal data class StockCandlestickPixel(
+    val sourceIndex: Int,
+    val centerX: Float,
+    val highY: Float,
+    val lowY: Float,
+    val openY: Float,
+    val closeY: Float,
+    val bodyWidth: Float,
+    val isUp: Boolean,
+)
+
+internal data class StockVolumePixel(
+    val sourceIndex: Int,
+    val sourceX: Float,
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+    val isUp: Boolean,
+)
+
+internal data class CurrentPriceLinePlan(
+    val y: Float,
+    val lineWidth: Float,
+    val dashPattern: List<Float>,
+)
+
+internal data class CurrentPriceLabelPlan(
+    val text: String,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val baseline: Float,
+)
+
+internal data class CurrentPriceRenderPlan(
+    val line: CurrentPriceLinePlan,
+    val label: CurrentPriceLabelPlan?,
+)
+
+internal data class PaneHeaderItem(
+    val text: String,
+    val color: Long,
+    val x: Float,
+    val estimatedWidth: Float,
+)
+
+internal class AxisLabelWidthCache(private val maxEntries: Int = 128) {
+    private data class Key(val fontSize: Float, val text: String)
+
+    private val widths = linkedMapOf<Key, Float>()
+
+    val size: Int get() = widths.size
+
+    fun resolve(fontSize: Float, text: String, measureText: (String) -> Float): Float {
+        val key = Key(fontSize, text)
+        widths[key]?.let { return it }
+        val measured = (measureText(text) * 1.05f)
+            .takeIf { it.isFinite() && it > 0f }
+            ?: fontSize.coerceAtLeast(1f)
+        if (widths.size >= maxEntries.coerceAtLeast(1)) {
+            widths.keys.firstOrNull()?.let(widths::remove)
+        }
+        widths[key] = measured
+        return measured
+    }
+}
+
+private val cartesianAxisLabelWidthCache = AxisLabelWidthCache()
+
+internal fun planCartesianXAxisTicks(
+    viewport: ChartViewport,
+    plot: PlotRect,
+    fontSize: Float,
+    xTicks: List<AxisTick>?,
+    widthCache: AxisLabelWidthCache? = null,
+    measureText: (String) -> Float,
+): List<PlannedAxisTick> {
+    val domain: AxisTickDomain
+    val ticks = if (!xTicks.isNullOrEmpty()) {
+        domain = AxisTickDomain.CATEGORY_INDEX
+        xTicks
+    } else {
+        domain = AxisTickDomain.NUMERIC
+        generateNumericXAxisTicks(viewport.xMin, viewport.xMax)
+    }
+    return AxisTickPlanner.plan(
+        AxisTickPlanInput(
+            visibleMin = viewport.xMin,
+            visibleMax = viewport.xMax,
+            plotLeft = plot.left,
+            plotWidth = plot.width,
+            fontSize = fontSize,
+            domain = domain,
+            fallbackText = "…",
+            fallbackMeasuredWidth = widthCache?.resolve(fontSize, "…", measureText)
+                ?: (measureText("…") * 1.05f).takeIf { it.isFinite() && it > 0f }
+                ?: fontSize.coerceAtLeast(1f),
+            candidates = ticks.map { tick ->
+                val visible = tick.value in minOf(viewport.xMin, viewport.xMax)..maxOf(viewport.xMin, viewport.xMax)
+                AxisTickCandidate(
+                    value = tick.value,
+                    text = tick.text,
+                    measuredWidth = if (visible) {
+                        widthCache?.resolve(fontSize, tick.text, measureText)
+                            ?: (measureText(tick.text) * 1.05f).takeIf { it.isFinite() && it > 0f }
+                            ?: fontSize.coerceAtLeast(1f)
+                    } else {
+                        1f
+                    },
+                )
+            },
+        ),
+    )
+}
+
+internal fun resolveCartesianXAxisTicks(
+    plannedXTicks: List<PlannedAxisTick>?,
+    viewport: ChartViewport,
+    plot: PlotRect,
+    fontSize: Float,
+    xTicks: List<AxisTick>?,
+    widthCache: AxisLabelWidthCache? = null,
+    measureText: (String) -> Float,
+): List<PlannedAxisTick> = plannedXTicks ?: planCartesianXAxisTicks(
+    viewport = viewport,
+    plot = plot,
+    fontSize = fontSize,
+    xTicks = xTicks,
+    widthCache = widthCache,
+    measureText = measureText,
+)
+
+internal fun generateNumericXAxisTicks(first: Float, second: Float): List<AxisTick> {
+    if (!first.isFinite() || !second.isFinite() || first == second) return emptyList()
+    val lo = minOf(first.toDouble(), second.toDouble())
+    val hi = maxOf(first.toDouble(), second.toDouble())
+    val span = hi - lo
+    if (!span.isFinite() || span <= 0.0) return emptyList()
+    val step = numericNiceStep(span / 6.0)
+    if (!step.isFinite() || step <= 0.0) return emptyList()
+    val startMultiple = ceil(lo / step)
+    val endMultiple = floor(hi / step)
+    if (!startMultiple.isFinite() || !endMultiple.isFinite() || endMultiple < startMultiple) {
+        val value = (lo + span / 2.0).toFloat()
+        return listOf(AxisTick(value, formatAxisValue(value, step)))
+    }
+    val ticks = mutableListOf<AxisTick>()
+    repeat(64) { index ->
+        val multiple = startMultiple + index.toDouble()
+        if (multiple > endMultiple) return@repeat
+        val value = (multiple * step).toFloat()
+        if (value.isFinite() && value.toDouble() in lo..hi && ticks.lastOrNull()?.value != value) {
+            val formatted = formatAxisValue(value, step)
+            val text = if (ticks.any { it.text == formatted }) value.toString() else formatted
+            ticks += AxisTick(value, text)
+        }
+    }
+    if (ticks.isNotEmpty()) return ticks
+    val midpoint = (lo + span / 2.0).toFloat()
+    return if (midpoint.isFinite()) {
+        listOf(AxisTick(midpoint, formatAxisValue(midpoint, step)))
+    } else {
+        emptyList()
+    }
+}
+
+private fun formatAxisValue(value: Float, step: Double): String {
+    val valueDouble = value.toDouble()
+    if (valueDouble in Long.MIN_VALUE.toDouble()..Long.MAX_VALUE.toDouble() &&
+        value == value.toLong().toFloat()
+    ) return value.toLong().toString()
+    val stepExponent = floor(kotlin.math.log10(kotlin.math.abs(step))).toInt()
+    if (-stepExponent > 6) return value.toString()
+    val decimalPlaces = (-stepExponent).coerceAtLeast(0) + 1
+    val factor = 10.0.pow(decimalPlaces.toDouble())
+    val rounded = round(valueDouble * factor) / factor
+    return if (rounded.isFinite()) rounded.toString() else value.toString()
+}
+
+internal fun formatChartValue(value: Float): String {
+    if (!value.isFinite()) return value.toString()
+    val valueDouble = value.toDouble()
+    if (valueDouble in Long.MIN_VALUE.toDouble()..Long.MAX_VALUE.toDouble() &&
+        value == value.toLong().toFloat()
+    ) return value.toLong().toString()
+    val rounded = round(valueDouble * 10.0) / 10.0
+    return if (rounded.isFinite()) rounded.toString() else value.toString()
+}
 
 internal inline fun ContextApi.withPlotClip(plot: PlotRect, draw: () -> Unit) {
     save()
@@ -66,7 +286,7 @@ internal fun resolveAnnotationTextPosition(
 
 internal object ChartCanvasRenderer {
     fun axisTicksFromSeries(series: List<ChartSeries>): List<AxisTick> {
-        val points = series.firstOrNull()?.points.orEmpty()
+        val points = series.firstOrNull { it.points.isNotEmpty() }?.points.orEmpty()
         if (points.isEmpty()) return emptyList()
         return points
             .asSequence()
@@ -91,6 +311,7 @@ internal object ChartCanvasRenderer {
         viewport: ChartViewport,
         theme: ChartTheme,
         show: Boolean,
+        plannedXTicks: List<PlannedAxisTick>? = null,
     ) {
         if (!show) return
         val plot = layout.plot
@@ -105,16 +326,33 @@ internal object ChartCanvasRenderer {
             ctx.lineTo(plot.right, y)
             ctx.stroke()
         }
-        val xTicks = 5
-        for (i in 0..xTicks) {
-            val dataX = viewport.xMin + (viewport.xMax - viewport.xMin) * i / xTicks
-            val x = scale.toPixelX(dataX)
-            ctx.beginPath()
-            ctx.moveTo(x, plot.top)
-            ctx.lineTo(x, plot.bottom)
-            ctx.stroke()
+        val plannedXs = plannedXTicks?.let { plannedGridXs(plot, it) }
+        if (plannedXs != null) {
+            plannedXs.forEach { x ->
+                ctx.beginPath()
+                ctx.moveTo(x, plot.top)
+                ctx.lineTo(x, plot.bottom)
+                ctx.stroke()
+            }
+        } else {
+            val xTicks = 5
+            for (i in 0..xTicks) {
+                val dataX = viewport.xMin + (viewport.xMax - viewport.xMin) * i / xTicks
+                val x = scale.toPixelX(dataX)
+                ctx.beginPath()
+                ctx.moveTo(x, plot.top)
+                ctx.lineTo(x, plot.bottom)
+                ctx.stroke()
+            }
         }
     }
+
+    internal fun plannedGridXs(plot: PlotRect, ticks: List<PlannedAxisTick>): List<Float> =
+        ticks.asSequence()
+            .map { it.x }
+            .filter { it.isFinite() && it in plot.left..plot.right }
+            .distinct()
+            .toList()
 
     fun drawAxes(
         ctx: ContextApi,
@@ -125,6 +363,7 @@ internal object ChartCanvasRenderer {
         showY: Boolean,
         xTicks: List<AxisTick>? = null,
         yTicks: List<AxisTick>? = null,
+        plannedXTicks: List<PlannedAxisTick>? = null,
     ) {
         val plot = layout.plot
         val scale = CartesianScale(plot, viewport)
@@ -165,37 +404,18 @@ internal object ChartCanvasRenderer {
             }
         }
         if (showX) {
+            ctx.font(theme.fontSize)
             ctx.textAlign(TextAlign.CENTER)
-            val maxTickCount = resolveDynamicXAxisTickCount(
-                availableWidth = plot.width,
-                labels = xTicks.orEmpty()
-                    .filter { it.value in minOf(viewport.xMin, viewport.xMax)..maxOf(viewport.xMin, viewport.xMax) }
-                    .map { it.text },
+            resolveCartesianXAxisTicks(
+                plannedXTicks = plannedXTicks,
+                viewport = viewport,
+                plot = plot,
                 fontSize = theme.fontSize,
-            )
-            val ticks = resolveVisibleTicks(
-                xTicks,
-                viewport.xMin,
-                viewport.xMax,
-                maxCount = maxTickCount,
-            )
-            if (ticks != null) {
-                ticks.forEach { tick ->
-                    val x = scale.toPixelX(tick.value)
-                    if (x in plot.left..plot.right) {
-                        ctx.textAlign(resolveXAxisTickTextAlign(x, plot))
-                        ctx.fillText(tick.text, x, plot.bottom + theme.fontSize + 4f)
-                    }
-                }
-            } else {
-                val count = min(6, 8)
-                for (i in 0 until count) {
-                    val ratio = i.toFloat() / (count - 1).coerceAtLeast(1)
-                    val value = viewport.xMin + (viewport.xMax - viewport.xMin) * ratio
-                    val x = scale.toPixelX(value)
-                    ctx.textAlign(resolveXAxisTickTextAlign(x, plot))
-                    ctx.fillText(formatValue(value), x, plot.bottom + theme.fontSize + 4f)
-                }
+                xTicks = xTicks,
+                widthCache = cartesianAxisLabelWidthCache,
+                measureText = { text -> ctx.measureText(text).width },
+            ).forEach { tick ->
+                ctx.fillText(tick.text, tick.x, plot.bottom + theme.fontSize + 4f)
             }
         }
     }
@@ -825,6 +1045,604 @@ internal object ChartCanvasRenderer {
         }
     }
 
+    internal fun stockLineSegments(
+        sourceX: List<Float>,
+        values: List<Float?>,
+        visibleX: ClosedFloatingPointRange<Float>,
+    ): List<List<Pair<Float, Float>>> {
+        val aligned = ArrayList<Pair<Float, Float>?>(minOf(sourceX.size, values.size))
+        for (index in 0 until minOf(sourceX.size, values.size)) {
+            val x = sourceX[index]
+            val value = values[index]
+            aligned += if (x.isFinite() && value != null && value.isFinite()) x to value else null
+        }
+        return lineSegments(aligned, connectNulls = false).mapNotNull { segment ->
+            val firstVisible = segment.indexOfFirst { it.first in visibleX }
+            if (firstVisible >= 0) {
+                val lastVisible = segment.indexOfLast { it.first in visibleX }
+                return@mapNotNull segment.subList(
+                    (firstVisible - 1).coerceAtLeast(0),
+                    (lastVisible + 2).coerceAtMost(segment.size),
+                )
+            }
+            val crossingIndex = (0 until segment.lastIndex).firstOrNull { index ->
+                val firstX = segment[index].first
+                val secondX = segment[index + 1].first
+                maxOf(firstX, secondX) >= visibleX.start &&
+                    minOf(firstX, secondX) <= visibleX.endInclusive
+            }
+            crossingIndex?.let { segment.subList(it, it + 2) }
+        }
+    }
+
+    internal fun stockDataToPixel(
+        plot: PlotRect,
+        viewport: ChartViewport,
+        dataX: Float,
+        dataY: Float,
+    ): Pair<Float, Float>? {
+        if (!dataX.isFinite() || !dataY.isFinite()) return null
+        val endpoints = listOf(
+            plot.left, plot.top, plot.right, plot.bottom,
+            viewport.xMin, viewport.xMax, viewport.yMin, viewport.yMax,
+        )
+        if (endpoints.any { !it.isFinite() }) return null
+        val plotWidth = plot.right.toDouble() - plot.left.toDouble()
+        val plotHeight = plot.bottom.toDouble() - plot.top.toDouble()
+        val xRange = viewport.xMax.toDouble() - viewport.xMin.toDouble()
+        val yRange = viewport.yMax.toDouble() - viewport.yMin.toDouble()
+        if (!plotWidth.isFinite() || plotWidth <= 0.0 || !plotHeight.isFinite() || plotHeight <= 0.0 ||
+            !xRange.isFinite() || xRange <= 0.0 || !yRange.isFinite() || yRange <= 0.0
+        ) return null
+        val pixelX = plot.left.toDouble() +
+            (dataX.toDouble() - viewport.xMin.toDouble()) / xRange * plotWidth
+        val pixelY = plot.bottom.toDouble() -
+            (dataY.toDouble() - viewport.yMin.toDouble()) / yRange * plotHeight
+        if (!pixelX.isFinite() || !pixelY.isFinite()) return null
+        val resultX = pixelX.toFloat()
+        val resultY = pixelY.toFloat()
+        return if (resultX.isFinite() && resultY.isFinite()) resultX to resultY else null
+    }
+
+    internal fun stockLinePixelSegments(
+        plot: PlotRect,
+        viewport: ChartViewport,
+        segments: List<List<Pair<Float, Float>>>,
+    ): List<List<Pair<Float, Float>>> = buildList {
+        segments.forEach { segment ->
+            val pixels = ArrayList<Pair<Float, Float>>(segment.size)
+            var valid = true
+            segment.forEach { point ->
+                val pixel = stockDataToPixel(plot, viewport, point.first, point.second)
+                if (pixel == null) {
+                    valid = false
+                } else {
+                    pixels += pixel
+                }
+            }
+            if (valid && pixels.isNotEmpty()) add(pixels)
+        }
+    }
+
+    internal fun stockHistogramBars(
+        sourceX: List<Float>,
+        values: List<Float?>,
+        visibleX: ClosedFloatingPointRange<Float>,
+    ): List<StockHistogramBar> {
+        val bars = ArrayList<StockHistogramBar>(minOf(sourceX.size, values.size))
+        for (index in 0 until minOf(sourceX.size, values.size)) {
+            val x = sourceX[index]
+            val value = values[index]
+            if (x.isFinite() && x in visibleX && value != null && value.isFinite()) {
+                bars += StockHistogramBar(x, value)
+            }
+        }
+        return bars
+    }
+
+    internal fun stockHistogramBounds(bars: List<StockHistogramBar>): ClosedFloatingPointRange<Float> {
+        if (bars.isEmpty()) return -1f..1f
+        var minimum = 0f
+        var maximum = 0f
+        bars.forEach { bar ->
+            minimum = minOf(minimum, bar.value)
+            maximum = maxOf(maximum, bar.value)
+        }
+        if (minimum == maximum) {
+            val padding = (kotlin.math.abs(minimum) * 0.05f).coerceAtLeast(1e-3f)
+            return (minimum - padding)..(maximum + padding)
+        }
+        return minimum..maximum
+    }
+
+    internal fun stockHistogramPixelBars(
+        plot: PlotRect,
+        viewport: ChartViewport,
+        sourceX: List<Float>,
+        values: List<Float?>,
+    ): List<StockHistogramPixelBar> {
+        if (!isFinitePositivePlot(plot) || !isFiniteOrderedViewport(viewport)) return emptyList()
+        val xScale = plot.width.toDouble() / (viewport.xMax.toDouble() - viewport.xMin.toDouble())
+        val yScale = plot.height.toDouble() / (viewport.yMax.toDouble() - viewport.yMin.toDouble())
+        if (!xScale.isFinite() || xScale <= 0.0 || !yScale.isFinite() || yScale <= 0.0) return emptyList()
+        val baseline = (plot.bottom.toDouble() - (0.0 - viewport.yMin.toDouble()) * yScale)
+            .coerceIn(plot.top.toDouble(), plot.bottom.toDouble())
+        val count = minOf(sourceX.size, values.size)
+        return buildList {
+            for (index in 0 until count) {
+                val x = sourceX[index]
+                val value = values[index]
+                if (!x.isFinite() || x !in viewport.xMin..viewport.xMax || value == null ||
+                    !value.isFinite() || value == 0f
+                ) continue
+                val spacing = localFiniteXSpacing(sourceX, index)
+                    ?: ((viewport.xMax.toDouble() - viewport.xMin.toDouble()) / count.coerceAtLeast(1))
+                val center = plot.left.toDouble() + (x.toDouble() - viewport.xMin.toDouble()) * xScale
+                val rawWidth = (spacing * xScale * 0.6).coerceIn(
+                    minOf(1.0, plot.width.toDouble()),
+                    plot.width.toDouble(),
+                )
+                val rawLeft = center - rawWidth / 2.0
+                val clippedLeft = rawLeft.coerceAtLeast(plot.left.toDouble())
+                val clippedRight = (rawLeft + rawWidth).coerceAtMost(plot.right.toDouble())
+                if (!center.isFinite() || clippedRight <= clippedLeft) continue
+                val valueY = (plot.bottom.toDouble() -
+                    (value.toDouble() - viewport.yMin.toDouble()) * yScale)
+                    .coerceIn(plot.top.toDouble(), plot.bottom.toDouble())
+                val rawHeight = kotlin.math.abs(baseline - valueY)
+                if (!rawHeight.isFinite() || rawHeight <= 0.0) continue
+                val desiredHeight = rawHeight.coerceAtLeast(1.0)
+                val top = if (value > 0f) {
+                    (baseline - desiredHeight).coerceAtLeast(plot.top.toDouble())
+                } else {
+                    baseline
+                }
+                val bottom = if (value > 0f) {
+                    baseline
+                } else {
+                    (baseline + desiredHeight).coerceAtMost(plot.bottom.toDouble())
+                }
+                if (bottom <= top) continue
+                add(
+                    StockHistogramPixelBar(
+                        sourceX = x,
+                        value = value,
+                        left = clippedLeft.toFloat(),
+                        top = top.toFloat(),
+                        width = (clippedRight - clippedLeft).toFloat(),
+                        height = (bottom - top).toFloat(),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun localFiniteXSpacing(sourceX: List<Float>, index: Int): Double? {
+        val x = sourceX[index]
+        var previous: Float? = null
+        for (candidate in index - 1 downTo 0) {
+            if (sourceX[candidate].isFinite()) {
+                previous = sourceX[candidate]
+                break
+            }
+        }
+        var next: Float? = null
+        for (candidate in index + 1 until sourceX.size) {
+            if (sourceX[candidate].isFinite()) {
+                next = sourceX[candidate]
+                break
+            }
+        }
+        return listOfNotNull(previous, next)
+            .map { kotlin.math.abs(it.toDouble() - x.toDouble()) }
+            .filter { it.isFinite() && it > 0.0 }
+            .minOrNull()
+    }
+
+    internal fun paneHeaderItems(
+        plot: PlotRect,
+        title: String,
+        summaries: List<Pair<String, Long>>,
+        fontSize: Float,
+        measureText: (String) -> Float,
+    ): List<PaneHeaderItem> {
+        if (!isFinitePositivePlot(plot) || !fontSize.isFinite() || fontSize <= 0f) return emptyList()
+        val items = ArrayList<PaneHeaderItem>(summaries.size + 1)
+        var x = plot.left + 4f
+        var lastWasEllipsized = false
+        fun fittedText(text: String, availableWidth: Float): Pair<String, Float>? {
+            val measured = measureText(text)
+            if (measured.isFinite() && measured > 0f && measured <= availableWidth) return text to measured
+            if (availableWidth <= 0f) return null
+            for (length in text.length - 1 downTo 0) {
+                val candidate = text.take(length) + "\u2026"
+                val width = measureText(candidate)
+                if (width.isFinite() && width > 0f && width <= availableWidth) return candidate to width
+            }
+            return null
+        }
+        fun append(text: String, color: Long): Boolean {
+            if (text.isBlank()) return true
+            val fitted = fittedText(text, plot.right - 4f - x) ?: return false
+            // 容纳不下时直接放弃，避免末尾出现孤立的 "..." 占位。
+            if (fitted.first != text) return false
+            items += PaneHeaderItem(fitted.first, color, x, fitted.second)
+            lastWasEllipsized = false
+            val width = fitted.second
+            x += width + 10f
+            return true
+        }
+        if (!append(title, 0L)) return emptyList()
+        if (lastWasEllipsized) return items
+        for ((text, color) in summaries) {
+            if (!append(text, color)) break
+        }
+        return items
+    }
+
+    internal fun currentPriceLineY(
+        plot: PlotRect,
+        viewport: ChartViewport,
+        price: Float,
+    ): Float? {
+        if (!price.isFinite() || !isFinitePositivePlot(plot) || !isFiniteOrderedViewport(viewport)) return null
+        if (price !in viewport.yMin..viewport.yMax) return null
+        val y = plot.bottom.toDouble() - plot.height.toDouble() *
+            (price.toDouble() - viewport.yMin.toDouble()) /
+            (viewport.yMax.toDouble() - viewport.yMin.toDouble())
+        return y.toFloat().takeIf { it.isFinite() && it in plot.top..plot.bottom }
+    }
+
+    internal fun currentPriceLinePlan(
+        plot: PlotRect,
+        viewport: ChartViewport,
+        price: Float,
+        lineWidth: Float,
+        dashLength: Float,
+        dashGap: Float,
+    ): CurrentPriceLinePlan? = currentPriceLineY(plot, viewport, price)?.let { y ->
+        CurrentPriceLinePlan(
+            y = y,
+            lineWidth = lineWidth.takeIf { it.isFinite() && it > 0f } ?: 1f,
+            dashPattern = listOf(
+                dashLength.takeIf { it.isFinite() && it > 0f } ?: 4f,
+                dashGap.takeIf { it.isFinite() && it >= 0f } ?: 3f,
+            ),
+        )
+    }
+
+    internal fun currentPriceRenderPlan(
+        plot: PlotRect,
+        viewport: ChartViewport,
+        price: Float,
+        lineWidth: Float,
+        dashLength: Float,
+        dashGap: Float,
+        showLabel: Boolean,
+        labelText: String,
+        fontSize: Float,
+        measuredLabelWidth: Float,
+    ): CurrentPriceRenderPlan? {
+        val line = currentPriceLinePlan(plot, viewport, price, lineWidth, dashLength, dashGap) ?: return null
+        if (!showLabel) return CurrentPriceRenderPlan(line, null)
+        if (labelText.isBlank() || !fontSize.isFinite() || fontSize <= 0f ||
+            !measuredLabelWidth.isFinite() || measuredLabelWidth <= 0f
+        ) return CurrentPriceRenderPlan(line, null)
+        val horizontalPadding = 4f
+        val verticalPadding = 2f
+        val width = (measuredLabelWidth + horizontalPadding * 2f).coerceAtMost(plot.width)
+        val height = (fontSize + verticalPadding * 2f).coerceAtMost(plot.height)
+        if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) {
+            return CurrentPriceRenderPlan(line, null)
+        }
+        val left = plot.right - width
+        val top = (line.y - height / 2f).coerceIn(plot.top, plot.bottom - height)
+        return CurrentPriceRenderPlan(
+            line,
+            CurrentPriceLabelPlan(
+                text = labelText,
+                left = left,
+                top = top,
+                right = plot.right,
+                bottom = top + height,
+                baseline = (top + verticalPadding + fontSize).coerceAtMost(top + height),
+            ),
+        )
+    }
+
+    internal fun currentPriceLineDashReset(): List<Float> = emptyList()
+
+    internal fun stockCloseLineData(points: List<OhlcPoint>): StockLineData = StockLineData(
+        sourceX = points.map { it.x },
+        values = points.map { point -> point.close.takeIf { point.hasValidOhlcSemantics() } },
+    )
+
+    internal fun stockCandlestickPixelPlan(
+        plot: PlotRect,
+        viewport: ChartViewport,
+        points: List<OhlcPoint>,
+        candleWidthRatio: Float,
+    ): List<StockCandlestickPixel> {
+        if (!isFinitePositivePlot(plot) || !isFiniteOrderedViewport(viewport)) return emptyList()
+        val visible = points.withIndex().filter { (_, point) ->
+            point.hasValidOhlcSemantics() && point.x in viewport.xMin..viewport.xMax
+        }
+        if (visible.isEmpty()) return emptyList()
+        val bodyWidth = plot.width / visible.size * candleWidthRatio.coerceIn(0.2f, 0.9f)
+        if (!bodyWidth.isFinite() || bodyWidth <= 0f) return emptyList()
+        return visible.mapNotNull { indexed ->
+            val point = indexed.value
+            val center = stockDataToPixel(plot, viewport, point.x, point.close) ?: return@mapNotNull null
+            val high = stockDataToPixel(plot, viewport, point.x, point.high) ?: return@mapNotNull null
+            val low = stockDataToPixel(plot, viewport, point.x, point.low) ?: return@mapNotNull null
+            val open = stockDataToPixel(plot, viewport, point.x, point.open) ?: return@mapNotNull null
+            StockCandlestickPixel(
+                sourceIndex = indexed.index,
+                centerX = center.first,
+                highY = high.second,
+                lowY = low.second,
+                openY = open.second,
+                closeY = center.second,
+                bodyWidth = bodyWidth,
+                isUp = point.close >= point.open,
+            ).takeIf { candle ->
+                listOf(candle.centerX, candle.highY, candle.lowY, candle.openY, candle.closeY, candle.bodyWidth)
+                    .all(Float::isFinite)
+            }
+        }
+    }
+
+    internal fun stockVolumePixelPlan(
+        plot: PlotRect,
+        viewport: ChartViewport,
+        points: List<OhlcPoint>,
+        candleWidthRatio: Float,
+    ): List<StockVolumePixel> {
+        if (!isFinitePositivePlot(plot) || !isFiniteOrderedViewport(viewport)) return emptyList()
+        val visible = points.withIndex().filter { (_, point) ->
+            point.hasValidOhlcSemantics() && point.x in viewport.xMin..viewport.xMax &&
+                point.volume?.isFinite() == true
+        }
+        if (visible.isEmpty()) return emptyList()
+        val plotLeft = plot.left.toDouble()
+        val plotTop = plot.top.toDouble()
+        val plotRight = plot.right.toDouble()
+        val plotBottom = plot.bottom.toDouble()
+        val xRange = viewport.xMax.toDouble() - viewport.xMin.toDouble()
+        val yRange = viewport.yMax.toDouble() - viewport.yMin.toDouble()
+        val xScale = (plotRight - plotLeft) / xRange
+        val yScale = (plotBottom - plotTop) / yRange
+        val bodyWidth = (plotRight - plotLeft) / visible.size *
+            candleWidthRatio.coerceIn(0.2f, 0.9f).toDouble()
+        val baselineY = (plotBottom - (0.0 - viewport.yMin.toDouble()) * yScale)
+            .coerceIn(plotTop, plotBottom)
+        if (!xScale.isFinite() || xScale <= 0.0 || !yScale.isFinite() || yScale <= 0.0 ||
+            !bodyWidth.isFinite() || bodyWidth <= 0.0 || !baselineY.isFinite()
+        ) return emptyList()
+        return visible.mapNotNull { indexed ->
+            val point = indexed.value
+            val volume = point.volume ?: return@mapNotNull null
+            val centerX = plotLeft + (point.x.toDouble() - viewport.xMin.toDouble()) * xScale
+            val rawLeft = centerX - bodyWidth / 2.0
+            val clippedLeft = rawLeft.coerceAtLeast(plotLeft)
+            val clippedRight = (rawLeft + bodyWidth).coerceAtMost(plotRight)
+            val valueY = (plotBottom -
+                (volume.toDouble().coerceIn(viewport.yMin.toDouble(), viewport.yMax.toDouble()) -
+                    viewport.yMin.toDouble()) * yScale)
+                .coerceIn(plotTop, plotBottom)
+            val top = minOf(valueY, baselineY)
+            val bottom = maxOf(valueY, baselineY)
+            if (!centerX.isFinite() || clippedRight <= clippedLeft || bottom <= top) return@mapNotNull null
+            StockVolumePixel(
+                indexed.index,
+                point.x,
+                clippedLeft.toFloat(),
+                top.toFloat(),
+                (clippedRight - clippedLeft).toFloat(),
+                (bottom - top).toFloat(),
+                point.close >= point.open,
+            )
+                .takeIf { bar -> listOf(bar.left, bar.top, bar.width, bar.height).all(Float::isFinite) }
+        }
+    }
+
+    internal fun shouldDrawPaneEmptyState(plot: PlotRect, text: String): Boolean =
+        text.isNotBlank() && isFinitePositivePlot(plot)
+
+    internal fun paneEmptyStateCenter(plot: PlotRect): Pair<Float, Float> =
+        midpoint(plot.left, plot.right) to midpoint(plot.top, plot.bottom)
+
+    private fun midpoint(first: Float, second: Float): Float =
+        (first.toDouble() + (second.toDouble() - first.toDouble()) / 2.0).toFloat()
+
+    private fun isFinitePositivePlot(plot: PlotRect): Boolean {
+        if (!plot.left.isFinite() || !plot.top.isFinite() || !plot.right.isFinite() || !plot.bottom.isFinite()) {
+            return false
+        }
+        val width = plot.right.toDouble() - plot.left.toDouble()
+        val height = plot.bottom.toDouble() - plot.top.toDouble()
+        return width.isFinite() && height.isFinite() && width > 0.0 && height > 0.0 &&
+            width <= Float.MAX_VALUE.toDouble() && height <= Float.MAX_VALUE.toDouble()
+    }
+
+    private fun isFiniteOrderedViewport(viewport: ChartViewport): Boolean =
+        viewport.xMin.isFinite() && viewport.xMax.isFinite() && viewport.xMax > viewport.xMin &&
+            viewport.yMin.isFinite() && viewport.yMax.isFinite() && viewport.yMax > viewport.yMin
+
+    fun drawCurrentPriceLine(
+        ctx: ContextApi,
+        plot: PlotRect,
+        viewport: ChartViewport,
+        price: Float,
+        color: Long,
+        lineWidth: Float = 1f,
+        dashLength: Float = 4f,
+        dashGap: Float = 3f,
+        showLabel: Boolean = false,
+        labelText: String = price.toString(),
+        fontSize: Float = 12f,
+    ) {
+        ctx.font(fontSize)
+        val measuredWidth = if (showLabel) ctx.measureText(labelText).width else 0f
+        val plan = currentPriceRenderPlan(
+            plot, viewport, price, lineWidth, dashLength, dashGap,
+            showLabel, labelText, fontSize, measuredWidth,
+        ) ?: return
+        ctx.withPlotClip(plot) {
+            try {
+                ctx.beginPath()
+                ctx.strokeStyle(color.toChartColor())
+                ctx.lineWidth(plan.line.lineWidth)
+                ctx.setLineDash(plan.line.dashPattern)
+                ctx.moveTo(plot.left, plan.line.y)
+                ctx.lineTo(plot.right, plan.line.y)
+                ctx.stroke()
+            } finally {
+                ctx.setLineDash(currentPriceLineDashReset())
+            }
+            plan.label?.let { label ->
+                ctx.fillStyle(color.toChartColor())
+                ctx.fillRect(label.left, label.top, label.right - label.left, label.bottom - label.top)
+                ctx.fillStyle(Color.WHITE)
+                ctx.textAlign(TextAlign.LEFT)
+                ctx.fillText(label.text, label.left + 4f, label.baseline)
+            }
+        }
+    }
+
+    fun drawStockCloseLine(
+        ctx: ContextApi,
+        layout: CartesianLayout,
+        viewport: ChartViewport,
+        points: List<OhlcPoint>,
+        theme: ChartTheme,
+    ) {
+        val data = stockCloseLineData(points)
+        drawStockSegments(
+            ctx,
+            layout,
+            viewport,
+            stockLineSegments(data.sourceX, data.values, viewport.xMin..viewport.xMax),
+            theme.primaryColor,
+            theme.lineWidth,
+        )
+    }
+
+    fun drawStockLines(
+        ctx: ContextApi,
+        layout: CartesianLayout,
+        viewport: ChartViewport,
+        lines: List<StockLineResult>,
+        theme: ChartTheme,
+        sourceX: List<Float>? = null,
+        source: List<OhlcPoint>? = null,
+    ) {
+        lines.forEach { line ->
+            val data = source?.let { stockLineData(it, line.values) }
+            val xValues = data?.sourceX ?: sourceX ?: List(line.values.size) { it.toFloat() }
+            val values = data?.values ?: line.values
+            drawStockSegments(
+                ctx,
+                layout,
+                viewport,
+                stockLineSegments(xValues, values, viewport.xMin..viewport.xMax),
+                line.color,
+                theme.lineWidth,
+            )
+        }
+    }
+
+    private fun drawStockSegments(
+        ctx: ContextApi,
+        layout: CartesianLayout,
+        viewport: ChartViewport,
+        segments: List<List<Pair<Float, Float>>>,
+        color: Long,
+        lineWidth: Float,
+    ) {
+        if (segments.isEmpty()) return
+        val pixelSegments = stockLinePixelSegments(layout.plot, viewport, segments)
+        if (pixelSegments.isEmpty()) return
+        ctx.withPlotClip(layout.plot) {
+            ctx.strokeStyle(color.toChartColor())
+            ctx.lineWidth(lineWidth)
+            pixelSegments.forEach { segment ->
+                if (segment.isEmpty()) return@forEach
+                ctx.beginPath()
+                ctx.moveTo(segment[0].first, segment[0].second)
+                for (index in 1 until segment.size) {
+                    ctx.lineTo(segment[index].first, segment[index].second)
+                }
+                ctx.stroke()
+            }
+        }
+    }
+
+    fun drawStockHistogram(
+        ctx: ContextApi,
+        layout: CartesianLayout,
+        viewport: ChartViewport,
+        values: List<Float?>,
+        positiveColor: Long,
+        negativeColor: Long,
+        sourceX: List<Float>? = null,
+    ) {
+        val bars = stockHistogramPixelBars(
+            layout.plot,
+            viewport,
+            sourceX ?: List(values.size) { it.toFloat() },
+            values,
+        )
+        if (bars.isEmpty()) return
+        ctx.withPlotClip(layout.plot) {
+            bars.forEach { bar ->
+                ctx.fillStyle((if (bar.value >= 0f) positiveColor else negativeColor).toChartColor())
+                ctx.fillRect(bar.left, bar.top, bar.width, bar.height)
+            }
+        }
+    }
+
+    fun drawPaneHeader(
+        ctx: ContextApi,
+        plot: PlotRect,
+        title: String,
+        summaries: List<Pair<String, Long>>,
+        theme: ChartTheme,
+    ) {
+        val fontSize = theme.fontSize.coerceAtMost(plot.height.coerceAtLeast(0f))
+        if (!fontSize.isFinite() || fontSize <= 0f) return
+        ctx.withPlotClip(plot) {
+            ctx.font(fontSize)
+            val items = paneHeaderItems(plot, title, summaries, fontSize) { text ->
+                ctx.measureText(text).width
+            }
+            if (items.isEmpty()) return@withPlotClip
+            ctx.textAlign(TextAlign.LEFT)
+            val baseline = (plot.top + fontSize + 3f).coerceAtMost(plot.bottom)
+            items.forEach { item ->
+                ctx.fillStyle((if (item.color == 0L) theme.textColor else item.color).toChartColor())
+                ctx.fillText(item.text, item.x, baseline)
+            }
+        }
+    }
+
+    fun drawPaneEmptyState(
+        ctx: ContextApi,
+        plot: PlotRect,
+        text: String,
+        theme: ChartTheme,
+    ) {
+        if (!shouldDrawPaneEmptyState(plot, text)) return
+        val center = paneEmptyStateCenter(plot)
+        if (!center.first.isFinite() || !center.second.isFinite()) return
+        ctx.withPlotClip(plot) {
+            ctx.font(theme.fontSize.coerceAtMost(plot.height))
+            ctx.fillStyle(theme.axisColor.toChartColor())
+            ctx.textAlign(TextAlign.CENTER)
+            ctx.fillText(text, center.first, center.second)
+        }
+    }
+
     fun drawCandlesticks(
         ctx: ContextApi,
         layout: CartesianLayout,
@@ -834,34 +1652,27 @@ internal object ChartCanvasRenderer {
         selection: ChartSelection?,
         candleWidthRatio: Float,
     ) {
-        if (points.isEmpty()) return
         val plot = layout.plot
-        val scale = CartesianScale(plot, viewport)
-        val visibleCount = points.count { it.x in viewport.xMin..viewport.xMax }.coerceAtLeast(1)
-        val slot = plot.width / visibleCount
-        val bodyWidth = slot * candleWidthRatio.coerceIn(0.2f, 0.9f)
-        points.forEachIndexed { idx, p ->
-            val cx = scale.toPixelX(p.x)
-            val highY = scale.toPixelY(p.high)
-            val lowY = scale.toPixelY(p.low)
-            val openY = scale.toPixelY(p.open)
-            val closeY = scale.toPixelY(p.close)
-            val up = p.close >= p.open
-            val fill = if (up) theme.upColor else theme.downColor
-            val selected = selection is ChartSelection.Cartesian &&
-                selection.seriesIndex == 0 && selection.itemIndex == idx
-            ctx.beginPath()
-            ctx.strokeStyle(fill.toChartColor())
-            ctx.lineWidth(1f)
-            ctx.moveTo(cx, highY)
-            ctx.lineTo(cx, lowY)
-            ctx.stroke()
-            val top = minOf(openY, closeY)
-            val height = (kotlin.math.abs(closeY - openY)).coerceAtLeast(1f)
-            ctx.fillStyle(fill.toChartColor())
-            ctx.fillRect(cx - bodyWidth / 2f, top, bodyWidth, height)
-            if (selected) {
-                strokeRect(ctx, cx - bodyWidth / 2f, top, bodyWidth, height, fill)
+        val candles = stockCandlestickPixelPlan(plot, viewport, points, candleWidthRatio)
+        if (candles.isEmpty()) return
+        ctx.withPlotClip(plot) {
+            candles.forEach { candle ->
+                val fill = if (candle.isUp) theme.upColor else theme.downColor
+                val selected = selection is ChartSelection.Cartesian &&
+                    selection.seriesIndex == 0 && selection.itemIndex == candle.sourceIndex
+                ctx.beginPath()
+                ctx.strokeStyle(fill.toChartColor())
+                ctx.lineWidth(1f)
+                ctx.moveTo(candle.centerX, candle.highY)
+                ctx.lineTo(candle.centerX, candle.lowY)
+                ctx.stroke()
+                val top = minOf(candle.openY, candle.closeY)
+                val height = (kotlin.math.abs(candle.closeY - candle.openY)).coerceAtLeast(1f)
+                ctx.fillStyle(fill.toChartColor())
+                ctx.fillRect(candle.centerX - candle.bodyWidth / 2f, top, candle.bodyWidth, height)
+                if (selected) {
+                    strokeRect(ctx, candle.centerX - candle.bodyWidth / 2f, top, candle.bodyWidth, height, fill)
+                }
             }
         }
     }
@@ -900,23 +1711,14 @@ internal object ChartCanvasRenderer {
         candleWidthRatio: Float,
         theme: ChartTheme,
     ) {
-        val maximum = viewport.yMax.coerceAtLeast(1f)
-        val scale = CartesianScale(layout.plot, viewport)
-        val visibleCount = points.count { it.x in viewport.xMin..viewport.xMax }.coerceAtLeast(1)
-        val bodyWidth = layout.plot.width / visibleCount * candleWidthRatio.coerceIn(0.2f, 0.9f)
-        points.forEach { point ->
-            val volume = point.volume ?: return@forEach
-            val x = scale.toPixelX(point.x)
-            if (x < layout.plot.left - bodyWidth || x > layout.plot.right + bodyWidth) return@forEach
-            val top = scale.toPixelY(volume.coerceIn(0f, maximum))
-            val color = if (point.close >= point.open) theme.upColor else theme.downColor
-            ctx.fillStyle(color.toChartColor())
-            ctx.fillRect(
-                x - bodyWidth / 2f,
-                top,
-                bodyWidth,
-                (layout.plot.bottom - top).coerceAtLeast(1f),
-            )
+        val bars = stockVolumePixelPlan(layout.plot, viewport, points, candleWidthRatio)
+        if (bars.isEmpty()) return
+        ctx.withPlotClip(layout.plot) {
+            bars.forEach { bar ->
+                val color = if (bar.isUp) theme.upColor else theme.downColor
+                ctx.fillStyle(color.toChartColor())
+                ctx.fillRect(bar.left, bar.top, bar.width, bar.height)
+            }
         }
     }
 
@@ -1167,12 +1969,7 @@ internal object ChartCanvasRenderer {
     }
 
     private fun formatValue(value: Float): String {
-        return if (value == value.toLong().toFloat()) {
-            value.toLong().toString()
-        } else {
-            val rounded = (value * 10f).toInt() / 10f
-            rounded.toString()
-        }
+        return formatChartValue(value)
     }
 
     private fun ContextApi.fillRect(left: Float, top: Float, width: Float, height: Float) {
@@ -1185,29 +1982,3 @@ internal object ChartCanvasRenderer {
         fill()
     }
 }
-
-internal fun resolveXAxisTickTextAlign(x: Float, plot: PlotRect): TextAlign = when {
-    x <= plot.left + 0.5f -> TextAlign.LEFT
-    x >= plot.right - 0.5f -> TextAlign.RIGHT
-    else -> TextAlign.CENTER
-}
-
-internal fun resolveDynamicXAxisTickCount(
-    availableWidth: Float,
-    labels: List<String>,
-    fontSize: Float,
-    minimumGap: Float = 4f,
-): Int {
-    if (labels.isEmpty()) return 0
-    if (labels.size == 1) return 1
-    val estimatedLabelWidth = labels.maxOf { estimateAxisLabelWidth(it, fontSize) }
-        .coerceAtLeast(fontSize)
-    val slotWidth = estimatedLabelWidth + minimumGap
-    val countByWidth = (availableWidth.coerceAtLeast(0f) / slotWidth).toInt() + 1
-    return countByWidth.coerceIn(2, labels.size)
-}
-
-internal fun estimateAxisLabelWidth(text: String, fontSize: Float): Float =
-    text.fold(0f) { width, char ->
-        width + if (char.code <= 0x7F) fontSize * 0.5f else fontSize
-    }

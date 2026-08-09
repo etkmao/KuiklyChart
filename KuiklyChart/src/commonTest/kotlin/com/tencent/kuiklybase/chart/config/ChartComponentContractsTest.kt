@@ -4,6 +4,7 @@ import com.tencent.kuiklybase.chart.model.ChartDataPoint
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -13,6 +14,19 @@ class ChartComponentContractsTest {
         val attr = StockChartAttr()
 
         assertEquals(StockThemePreset.LIGHT, attr.preset)
+        assertEquals(StockPriceDisplayMode.CANDLE, attr.priceDisplayMode)
+        assertEquals(StockMainIndicator.BARE_K, attr.mainIndicator)
+        assertFalse(attr.firstPane.show)
+        assertEquals(0.2f, attr.firstPane.heightRatio)
+        assertEquals(StockAuxiliaryIndicator.NONE, attr.firstPane.indicator)
+        assertFalse(attr.secondPane.show)
+        assertEquals(0.2f, attr.secondPane.heightRatio)
+        assertEquals(StockAuxiliaryIndicator.NONE, attr.secondPane.indicator)
+        assertFalse(attr.panesCollapsed)
+        assertTrue(attr.currentPriceLine.show)
+        assertTrue(attr.currentPriceLine.showLabel)
+        assertTrue(attr.currentPriceLine.dashLength > 0f)
+        assertTrue(attr.currentPriceLine.dashGap > 0f)
         assertFalse(attr.movingAverages.show)
         assertTrue(attr.movingAverages.lines.isEmpty())
         assertFalse(attr.volumePanel.show)
@@ -23,13 +37,139 @@ class ChartComponentContractsTest {
         assertTrue(attr.interaction.enableReset)
         assertTrue(attr.interaction.enableCrosshair)
         assertTrue(attr.interaction.lockY)
-        assertFalse(attr.interaction.clampToData)
+        assertTrue(attr.interaction.clampToData)
         assertEquals(0.55f, attr.interaction.initialVisibleRatio)
         assertEquals(VisibleAnchor.END, attr.interaction.initialVisibleAnchor)
     }
 
     @Test
-    fun stockChart_indicatorDslCollectsLines() {
+    fun stockRenderConfig_advancesForRendererAndNestedPaneChanges() {
+        val attr = StockChartAttr()
+        val initial = attr.renderConfig
+
+        attr.mainIndicator = StockMainIndicator.BOLL
+        val mainChanged = attr.renderConfig
+        assertTrue(mainChanged.revision > initial.revision)
+        assertEquals(StockMainIndicator.BOLL, mainChanged.mainIndicator)
+
+        attr.priceDisplayMode = StockPriceDisplayMode.LINE
+        attr.panesCollapsed = true
+        attr.firstPane.show = true
+        attr.firstPane.heightRatio = 0.26f
+        attr.firstPane.indicator = StockAuxiliaryIndicator.AMOUNT
+        attr.secondPane.show = true
+        attr.secondPane.heightRatio = 0.24f
+        attr.secondPane.indicator = StockAuxiliaryIndicator.RSI
+
+        val changed = attr.renderConfig
+        assertTrue(changed.revision > mainChanged.revision)
+        assertEquals(StockPriceDisplayMode.LINE, changed.priceDisplayMode)
+        assertTrue(changed.panesCollapsed)
+        assertEquals(StockPaneRenderConfig(true, 0.26f, StockAuxiliaryIndicator.AMOUNT), changed.firstPane)
+        assertEquals(StockPaneRenderConfig(true, 0.24f, StockAuxiliaryIndicator.RSI), changed.secondPane)
+
+        val stableRevision = changed.revision
+        attr.secondPane.heightRatio = 0.24f
+        assertEquals(stableRevision, attr.renderConfig.revision)
+    }
+
+    @Test
+    fun stockPaneSlots_exposeExactIndicatorWhitelists() {
+        assertEquals(
+            setOf(StockAuxiliaryIndicator.VOLUME, StockAuxiliaryIndicator.MACD, StockAuxiliaryIndicator.AMOUNT),
+            StockPaneSlot.FIRST.allowedIndicators(),
+        )
+        assertEquals(
+            setOf(StockAuxiliaryIndicator.MACD, StockAuxiliaryIndicator.KDJ, StockAuxiliaryIndicator.RSI, StockAuxiliaryIndicator.WR),
+            StockPaneSlot.SECOND.allowedIndicators(),
+        )
+    }
+
+    @Test
+    fun stockPane_invalidIndicatorAssignmentSilentlyDegradesToNone() {
+        val first = StockAuxiliaryPaneConfig(StockPaneSlot.FIRST)
+        val second = StockAuxiliaryPaneConfig(StockPaneSlot.SECOND)
+
+        first.indicator = StockAuxiliaryIndicator.RSI
+        second.indicator = StockAuxiliaryIndicator.VOLUME
+
+        assertEquals(StockAuxiliaryIndicator.NONE, first.indicator)
+        assertEquals(StockAuxiliaryIndicator.NONE, second.indicator)
+    }
+
+    @Test
+    fun stockPane_acceptsNoneAndAllowedIndicators() {
+        val first = StockAuxiliaryPaneConfig(StockPaneSlot.FIRST)
+        val second = StockAuxiliaryPaneConfig(StockPaneSlot.SECOND)
+
+        first.indicator = StockAuxiliaryIndicator.AMOUNT
+        second.indicator = StockAuxiliaryIndicator.KDJ
+        assertEquals(StockAuxiliaryIndicator.AMOUNT, first.indicator)
+        assertEquals(StockAuxiliaryIndicator.KDJ, second.indicator)
+
+        first.indicator = StockAuxiliaryIndicator.NONE
+        second.indicator = StockAuxiliaryIndicator.NONE
+        assertEquals(StockAuxiliaryIndicator.NONE, first.indicator)
+        assertEquals(StockAuxiliaryIndicator.NONE, second.indicator)
+    }
+
+    @Test
+    fun stockFloatConfigs_sanitizeNonFiniteAndOutOfRangeAssignments() {
+        val pane = StockAuxiliaryPaneConfig(StockPaneSlot.FIRST)
+        val currentPrice = StockCurrentPriceLineConfig()
+
+        pane.heightRatio = Float.NaN
+        assertEquals(0.2f, pane.heightRatio)
+        pane.heightRatio = Float.POSITIVE_INFINITY
+        assertEquals(0.2f, pane.heightRatio)
+        pane.heightRatio = -1f
+        assertEquals(0.2f, pane.heightRatio)
+        pane.heightRatio = 4f
+        assertEquals(0.45f, pane.heightRatio)
+
+        currentPrice.lineWidth = Float.NaN
+        currentPrice.dashLength = Float.NEGATIVE_INFINITY
+        currentPrice.dashGap = -1f
+        assertEquals(1f, currentPrice.lineWidth)
+        assertEquals(4f, currentPrice.dashLength)
+        assertEquals(3f, currentPrice.dashGap)
+    }
+
+    @Test
+    fun legacyStockRatios_sanitizeNonFiniteValuesAndClampToRendererRanges() {
+        val attr = StockChartAttr()
+
+        listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY).forEach { invalid ->
+            attr.volumePanel.heightRatio = invalid
+            attr.candleWidthRatio = invalid
+            assertEquals(0.24f, attr.volumePanel.heightRatio)
+            assertEquals(0.6f, attr.candleWidthRatio)
+        }
+
+        attr.volumePanel.heightRatio = -1f
+        attr.candleWidthRatio = -1f
+        assertEquals(0.16f, attr.volumePanel.heightRatio)
+        assertEquals(0.1f, attr.candleWidthRatio)
+
+        attr.volumePanel.heightRatio = 2f
+        attr.candleWidthRatio = 2f
+        assertEquals(0.4f, attr.volumePanel.heightRatio)
+        assertEquals(1f, attr.candleWidthRatio)
+
+        attr.volumePanel.heightRatio = 0.26f
+        attr.candleWidthRatio = 0.72f
+        assertEquals(0.26f, attr.volumePanel.heightRatio)
+        assertEquals(0.72f, attr.candleWidthRatio)
+    }
+
+    @Test
+    fun stockAverageLine_rejectsInvalidDirectConstruction() {
+        assertFailsWith<IllegalArgumentException> { StockAverageLine(0, 0xFF000000) }
+        assertFailsWith<IllegalArgumentException> { StockAverageLine(-1, 0xFF000000) }
+    }
+
+    @Test
+    fun stockChart_legacyIndicatorDslRemainsCompatibleWithTypedDefaults() {
         val attr = StockChartAttr().apply {
             movingAverages {
                 show = true
@@ -43,10 +183,15 @@ class ChartComponentContractsTest {
             }
         }
 
+        assertEquals(StockMainIndicator.BARE_K, attr.mainIndicator)
+        assertTrue(attr.movingAverages.show)
         assertEquals(listOf(5, 10), attr.movingAverages.lines.map { it.period })
         assertEquals("MA10", attr.movingAverages.lines.last().label)
+        assertTrue(attr.volumePanel.show)
         assertEquals(0.26f, attr.volumePanel.heightRatio)
         assertEquals(5, attr.volumePanel.averageLines.single().period)
+        assertFalse(attr.firstPane.show)
+        assertFalse(attr.secondPane.show)
     }
 
     @Test
