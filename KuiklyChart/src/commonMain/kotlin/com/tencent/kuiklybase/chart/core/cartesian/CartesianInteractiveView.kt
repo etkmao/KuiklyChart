@@ -8,6 +8,8 @@ import com.tencent.kuikly.core.base.event.layoutFrameDidChange
 import com.tencent.kuikly.core.directives.vif
 import com.tencent.kuikly.core.layout.FlexDirection
 import com.tencent.kuikly.core.reactive.handler.observable
+import com.tencent.kuikly.core.timer.clearTimeout
+import com.tencent.kuikly.core.timer.setTimeout
 import com.tencent.kuikly.core.views.Canvas
 import com.tencent.kuikly.core.views.ContextApi
 import com.tencent.kuikly.core.views.Text
@@ -15,6 +17,8 @@ import com.tencent.kuikly.core.views.View
 import com.tencent.kuiklybase.chart.config.CartesianChartAttr
 import com.tencent.kuiklybase.chart.config.CartesianChartEvent
 import com.tencent.kuiklybase.chart.config.ChartTheme
+import com.tencent.kuiklybase.chart.config.ChartViewportCommand
+import com.tencent.kuiklybase.chart.config.ChartViewportRequest
 import com.tencent.kuiklybase.chart.core.toChartColor
 import com.tencent.kuiklybase.chart.model.ChartSelection
 import com.tencent.kuiklybase.chart.model.ChartViewport
@@ -43,6 +47,7 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
     protected var tooltipY by observable(0f)
     protected var tooltipWidth by observable(0f)
     protected var showTooltip by observable(false)
+    private var selectionOverlayVisible by observable(false)
     protected var canvasWidth by observable(0f)
     protected var canvasHeight by observable(0f)
     protected var canvasOffsetX by observable(0f)
@@ -51,6 +56,32 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
     private var gestureController: ChartGestureController? = null
     private var touchHandler: ChartTouchViewportHandler? = null
     private var hasUserViewportOverride = false
+    private val viewportCommandDrainScheduler = ViewportCommandDrainScheduler(
+        setTimeout = { callback -> this.setTimeout(0) { callback() } },
+        clearTimeout = { timeoutRef -> this.clearTimeout(timeoutRef) },
+    )
+    private var viewportCommandQueue: ViewportCommandQueue? = null
+    private var handledViewportCommandSequence: Int? = null
+
+    private fun createViewportCommandQueue(): ViewportCommandQueue {
+        val executor = ViewportCommandExecutor(
+            zoomBy = { factor ->
+                ensureGestureReady()
+                gestureController?.zoomBy(factor)
+            },
+            panByRatio = { ratio ->
+                ensureGestureReady()
+                gestureController?.panByRatio(ratio)
+            },
+            reset = ::resetViewport,
+        )
+        return ViewportCommandQueue(
+            scheduleDrain = viewportCommandDrainScheduler::schedule,
+            execute = executor::execute,
+            initialAcceptedSequence = handledViewportCommandSequence,
+            onAcceptedSequence = { handledViewportCommandSequence = it },
+        )
+    }
 
     protected val config: A
         get() = attr
@@ -67,7 +98,17 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
         if (!fingerprintChanged && bounds == dataBounds && home == homeViewport) return
         dataBounds = bounds
         homeViewport = home
-        viewport = resolveViewportAfterDataChange(viewport, home, hasUserViewportOverride)
+        val resolved = resolveViewportAfterDataChange(
+            viewport,
+            home,
+            hasUserViewportOverride,
+            bounds,
+            attr.interaction.clampToData,
+            attr.interaction.lockY,
+        )
+        val changed = resolved != viewport
+        viewport = resolved
+        if (changed) reconcileSelectionOverlay(resolved)
         bindGestureController()
     }
 
@@ -80,6 +121,7 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
         crosshairX = null
         crosshairY = null
         showTooltip = false
+        selectionOverlayVisible = false
         selection = null
         bindGestureController()
         event.onViewportChange?.invoke(viewport)
@@ -90,6 +132,7 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
         val hadSelection = selection != null || showTooltip
         selection = null
         showTooltip = false
+        selectionOverlayVisible = false
         crosshairX = null
         crosshairY = null
         if (hadSelection) event.onSelectionChange?.invoke(null)
@@ -111,6 +154,7 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
             onViewportChanged = { newViewport ->
                 hasUserViewportOverride = true
                 viewport = newViewport
+                reconcileSelectionOverlay(newViewport)
                 event.onViewportChange?.invoke(newViewport)
             },
         )
@@ -160,6 +204,7 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
         tooltipX = tip.first
         tooltipY = tip.second
         showTooltip = true
+        selectionOverlayVisible = true
         if (attr.interaction.enableCrosshair) {
             crosshairX = crossX
             crosshairY = crossY
@@ -169,6 +214,19 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
     override fun created() {
         super.created()
         syncDataFromProvider()
+    }
+
+    override fun viewWillLoad() {
+        super.viewWillLoad()
+        viewportCommandDrainScheduler.activate()
+        viewportCommandQueue = createViewportCommandQueue()
+    }
+
+    override fun viewWillUnload() {
+        viewportCommandDrainScheduler.deactivate()
+        viewportCommandQueue?.close()
+        viewportCommandQueue = null
+        super.viewWillUnload()
     }
 
     override fun body(): ViewBuilder {
@@ -247,6 +305,7 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
                         ctx.canvasWidth = width
                         ctx.canvasHeight = height
                         ctx.syncDataFromProvider()
+                        ctx.viewportCommandQueue?.offer(ctx.attr.viewportRequest)
                         val layout = CartesianLayoutEngine.compute(width, height)
                         val currentViewport = ctx.viewport
                         ctx.drawPlot(context, width, height, layout, currentViewport, ctx.selection)
@@ -254,18 +313,19 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
                             context, layout, currentViewport, ctx.dragSelection,
                             ctx.resolvedTheme().primaryColor,
                         )
-                        val selectedCrosshair = ctx.selectionCrosshair(layout, currentViewport)
-                        val crosshairX = if (ctx.selection != null) selectedCrosshair?.first else ctx.crosshairX
-                        val crosshairY = if (ctx.selection != null) selectedCrosshair?.second else ctx.crosshairY
-                        CartesianOverlayRenderer.drawCrosshair(
+                        val selectedCrosshair = if (ctx.selectionOverlayVisible) {
+                            ctx.selectionCrosshair(layout, currentViewport)
+                        } else null
+                        val crosshairX = if (ctx.selectionOverlayVisible) selectedCrosshair?.first else ctx.crosshairX
+                        val crosshairY = if (ctx.selectionOverlayVisible) selectedCrosshair?.second else ctx.crosshairY
+                        ctx.drawCrosshairOverlay(
                             context,
                             layout,
-                            ctx.attr.interaction.enableCrosshair,
                             crosshairX,
                             crosshairY,
-                            ctx.resolvedTheme().primaryColor,
                         )
                     }
+                    ctx.renderCanvasOverlay(this)
                 }
                 ctx.renderBelowCanvas(this)
                 vif({ ctx.showTooltip }) {
@@ -295,10 +355,43 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
     /** 图例等画布下方内容；默认无。 */
     protected open fun renderBelowCanvas(parent: ViewContainer<*, *>) {}
 
+    /** Content positioned over the canvas coordinate space. */
+    protected open fun renderCanvasOverlay(parent: ViewContainer<*, *>) {}
+
     protected open fun selectionCrosshair(
         layout: CartesianLayout,
         viewport: ChartViewport,
     ): Pair<Float, Float>? = null
+
+    protected open fun isSelectionVisible(viewport: ChartViewport): Boolean = true
+
+    private fun reconcileSelectionOverlay(viewport: ChartViewport) {
+        val visible = selection == null || isSelectionVisible(viewport)
+        if (shouldHideSelectionOverlay(selection != null, visible)) {
+            showTooltip = false
+            selectionOverlayVisible = false
+            crosshairX = null
+            crosshairY = null
+        } else {
+            selectionOverlayVisible = resolveSelectionOverlayVisibility(selectionOverlayVisible, visible)
+        }
+    }
+
+    protected open fun drawCrosshairOverlay(
+        context: ContextApi,
+        layout: CartesianLayout,
+        crosshairX: Float?,
+        crosshairY: Float?,
+    ) {
+        CartesianOverlayRenderer.drawCrosshair(
+            context,
+            layout,
+            attr.interaction.enableCrosshair,
+            crosshairX,
+            crosshairY,
+            resolvedTheme().primaryColor,
+        )
+    }
 
     protected abstract fun syncDataFromProvider()
 
@@ -312,6 +405,122 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
     )
 
     protected abstract fun onPlotClick(x: Float, y: Float)
+}
+
+internal fun shouldHideSelectionOverlay(hasSelection: Boolean, selectionVisible: Boolean): Boolean =
+    hasSelection && !selectionVisible
+
+internal fun resolveSelectionOverlayVisibility(wasVisible: Boolean, selectionVisible: Boolean): Boolean =
+    wasVisible && selectionVisible
+
+internal data class ViewportCommandDispatch(
+    val handledSequence: Int,
+    val command: ChartViewportCommand?,
+)
+
+internal fun resolveViewportCommandDispatch(
+    handledSequence: Int?,
+    request: ChartViewportRequest,
+): ViewportCommandDispatch = if (handledSequence != null && request.sequence <= handledSequence) {
+    ViewportCommandDispatch(handledSequence, null)
+} else {
+    ViewportCommandDispatch(
+        handledSequence = request.sequence,
+        command = request.command.takeUnless { it == ChartViewportCommand.NONE },
+    )
+}
+
+internal class ViewportCommandExecutor(
+    private val zoomBy: (Float) -> Unit,
+    private val panByRatio: (Float) -> Unit,
+    private val reset: () -> Unit,
+) {
+    fun execute(command: ChartViewportCommand) {
+        when (command) {
+            ChartViewportCommand.ZOOM_IN -> zoomBy(1.25f)
+            ChartViewportCommand.ZOOM_OUT -> zoomBy(0.8f)
+            ChartViewportCommand.PAN_LEFT -> panByRatio(-0.2f)
+            ChartViewportCommand.PAN_RIGHT -> panByRatio(0.2f)
+            ChartViewportCommand.RESET -> reset()
+            ChartViewportCommand.NONE -> Unit
+        }
+    }
+}
+
+internal class ViewportCommandQueue(
+    private val scheduleDrain: (() -> Unit) -> Unit,
+    private val execute: (ChartViewportCommand) -> Unit,
+    initialAcceptedSequence: Int? = null,
+    private val onAcceptedSequence: (Int) -> Unit = {},
+) {
+    private var acceptedSequence: Int? = initialAcceptedSequence
+    private val pending = mutableListOf<PendingViewportCommand>()
+    private var drainScheduled = false
+    private var closed = false
+
+    fun offer(request: ChartViewportRequest) {
+        if (closed) return
+        val decision = resolveViewportCommandDispatch(acceptedSequence, request)
+        if (decision.handledSequence == acceptedSequence) return
+        acceptedSequence = decision.handledSequence
+        onAcceptedSequence(decision.handledSequence)
+        val command = decision.command ?: return
+        pending += PendingViewportCommand(decision.handledSequence, command)
+        if (drainScheduled) return
+        drainScheduled = true
+        scheduleDrain(::drain)
+    }
+
+    fun close() {
+        closed = true
+        pending.clear()
+        drainScheduled = false
+    }
+
+    private fun drain() {
+        if (closed) return
+        drainScheduled = false
+        val batch = pending.toList()
+        pending.clear()
+        batch.forEach { pendingCommand -> execute(pendingCommand.command) }
+    }
+}
+
+private data class PendingViewportCommand(
+    val sequence: Int,
+    val command: ChartViewportCommand,
+)
+
+internal class ViewportCommandDrainScheduler(
+    private val setTimeout: (() -> Unit) -> String,
+    private val clearTimeout: (String) -> Unit,
+) {
+    private var active = false
+    private var generation = 0
+    private var timeoutRef: String? = null
+
+    fun activate() {
+        deactivate()
+        active = true
+        generation += 1
+    }
+
+    fun deactivate() {
+        active = false
+        generation += 1
+        timeoutRef?.let(clearTimeout)
+        timeoutRef = null
+    }
+
+    fun schedule(drain: () -> Unit) {
+        if (!active || timeoutRef != null) return
+        val scheduledGeneration = generation
+        timeoutRef = setTimeout {
+            if (!active || generation != scheduledGeneration) return@setTimeout
+            timeoutRef = null
+            drain()
+        }
+    }
 }
 
 internal enum class LongPressAction {
@@ -401,6 +610,32 @@ internal object CartesianOverlayRenderer {
             context.beginPath()
             context.moveTo(plot.left, y)
             context.lineTo(plot.right, y)
+            context.stroke()
+        }
+    }
+
+    fun drawCrosshairLines(
+        context: ContextApi,
+        enabled: Boolean,
+        x: Float,
+        verticalTop: Float,
+        verticalBottom: Float,
+        horizontalLeft: Float,
+        horizontalRight: Float,
+        horizontalY: Float?,
+        primaryColor: Long,
+    ) {
+        if (!enabled || listOf(x, verticalTop, verticalBottom, horizontalLeft, horizontalRight).any { !it.isFinite() }) return
+        context.strokeStyle(Color(primaryColor.withAlpha(0x99)))
+        context.lineWidth(1f)
+        context.beginPath()
+        context.moveTo(x, verticalTop)
+        context.lineTo(x, verticalBottom)
+        context.stroke()
+        if (horizontalY?.isFinite() == true) {
+            context.beginPath()
+            context.moveTo(horizontalLeft, horizontalY)
+            context.lineTo(horizontalRight, horizontalY)
             context.stroke()
         }
     }

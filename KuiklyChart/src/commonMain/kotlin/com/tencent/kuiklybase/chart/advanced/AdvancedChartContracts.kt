@@ -154,15 +154,20 @@ internal fun normalizeStockViewport(
     minimumSpan: Float,
 ): ClosedFloatingPointRange<Float> {
     val safeMinimum = minimumSpan.coerceIn(0.01f, 1f)
-    val clampedStart = start.coerceIn(0f, 1f)
-    val clampedEnd = end.coerceIn(clampedStart, 1f)
-    val span = (clampedEnd - clampedStart).coerceIn(safeMinimum, 1f)
-    val nextStart = when {
-        clampedEnd >= 1f -> 1f - span
-        clampedStart <= 0f -> 0f
-        else -> clampedStart.coerceAtMost(1f - span)
-    }
+    val safeStart = start.takeIf(Float::isFinite) ?: 0f
+    val safeEnd = end.takeIf(Float::isFinite) ?: 1f
+    val span = (safeEnd - safeStart).coerceIn(safeMinimum, 1f)
+    val nextStart = safeStart.coerceIn(0f, 1f - span)
     return nextStart..(nextStart + span)
+}
+
+internal fun latestAnchoredStockViewport(
+    initialVisibleRatio: Float,
+    minimumVisibleRatio: Float,
+): ClosedFloatingPointRange<Float> {
+    val minimum = minimumVisibleRatio.coerceIn(0.01f, 1f)
+    val ratio = initialVisibleRatio.coerceIn(minimum, 1f)
+    return normalizeStockViewport(1f - ratio, 1f, minimum)
 }
 
 internal fun visibleStockIndexRange(
