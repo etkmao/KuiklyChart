@@ -121,6 +121,8 @@ internal object DemoSampleData {
 
     fun stockSeries(period: StockPeriod = StockPeriod.DAY): List<OhlcPoint> {
         val scale = when (period) {
+            StockPeriod.TIME -> 0.12f
+            StockPeriod.FIVE_DAY -> 0.16f
             StockPeriod.MIN_1 -> 0.18f
             StockPeriod.MIN_5 -> 0.26f
             StockPeriod.MIN_15 -> 0.34f
@@ -133,14 +135,16 @@ internal object DemoSampleData {
             StockPeriod.QUARTER -> 3.2f
             StockPeriod.YEAR -> 4.6f
         }
+        // 根据周期类型决定数据点数量，确保展示效果合适
+        val pointCount = stockSeriesPointCount(period)
         var previousClose = 102f + period.ordinal * 1.7f
-        return (0 until 48).map { index ->
+        return (0 until pointCount).map { index ->
             val direction = ((index * 7 + period.ordinal * 3) % 9 - 4) * scale
             val open = previousClose + ((index % 3) - 1) * scale * 0.35f
             val close = open + direction
             val wick = (1f + index % 4) * scale * 0.55f
             val point = OhlcPoint(
-                label = "${period.label}${index + 1}",
+                label = stockPeriodPointLabel(period, index),
                 x = index.toFloat(),
                 open = open,
                 high = maxOf(open, close) + wick,
@@ -151,6 +155,40 @@ internal object DemoSampleData {
             previousClose = close
             point
         }
+    }
+
+    /**
+     * 根据周期类型返回合适的数据点数量。
+     * - 分时/分钟周期：需要更多点以覆盖完整交易时段
+     * - 日K及以上周期：减少点数以适应屏幕宽度
+     */
+    private fun stockSeriesPointCount(period: StockPeriod): Int = when (period) {
+        StockPeriod.TIME -> 48      // 分时：全天 4 小时，每 5 分钟一个点
+        StockPeriod.FIVE_DAY -> 50  // 五日：5 天，每天 10 个点
+        StockPeriod.MIN_1,
+        StockPeriod.MIN_5,
+        StockPeriod.MIN_15,
+        StockPeriod.MIN_30,
+        StockPeriod.MIN_60,
+        StockPeriod.MIN_120 -> 96   // 分钟周期：覆盖完整交易日
+        StockPeriod.DAY -> 60       // 日K：60 根 K 线
+        StockPeriod.WEEK -> 52      // 周K：一年约 52 周
+        StockPeriod.MONTH -> 24     // 月K：两年 24 个月
+        StockPeriod.QUARTER -> 16   // 季K：四年 16 个季度
+        StockPeriod.YEAR -> 10      // 年K：十年数据
+    }
+
+    private fun stockPeriodPointLabel(period: StockPeriod, index: Int): String = when (period) {
+        StockPeriod.TIME -> intradayLabel(index)
+        StockPeriod.FIVE_DAY -> "周${listOf("一", "二", "三", "四", "五")[index / 10]} ${intradayLabel(index % 10)}"
+        else -> "${period.label}${index + 1}"
+    }
+
+    private fun intradayLabel(index: Int): String {
+        val minutes = 9 * 60 + 30 + index * 5
+        val hour = minutes / 60
+        val minute = minutes % 60
+        return "${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}"
     }
 
     fun pieSlices(): List<ChartSlice> = listOf(

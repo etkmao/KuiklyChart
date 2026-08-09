@@ -205,37 +205,58 @@ override fun body(): ViewBuilder {
 ### 专业 K 线
 
 ```kotlin
+import com.tencent.kuikly.core.base.ViewBuilder
+import com.tencent.kuikly.core.reactive.handler.observable
 import com.tencent.kuikly.core.reactive.handler.observableList
+import com.tencent.kuiklybase.chart.config.ChartViewportCommand
+import com.tencent.kuiklybase.chart.config.ChartViewportRequest
+import com.tencent.kuiklybase.chart.config.StockAuxiliaryIndicator
+import com.tencent.kuiklybase.chart.config.StockMainIndicator
+import com.tencent.kuiklybase.chart.config.StockPriceDisplayMode
 import com.tencent.kuiklybase.chart.config.StockThemePreset
 import com.tencent.kuiklybase.chart.model.OhlcPoint
 import com.tencent.kuiklybase.chart.stock.StockChart
 
 private var candles by observableList<OhlcPoint>()
+private var viewportRequest by observable(ChartViewportRequest())
 
-StockChart({ candles }) {
-    attr {
-        flex(1f)
-        preset = StockThemePreset.DARK
-        movingAverages {
-            show = true
-            line(5, 0xFF8C8C8C)
-            line(10, 0xFFFAAD14)
-            line(20, 0xFF1677FF)
-            line(30, 0xFFEB2F96)
-        }
-        volumePanel {
-            show = true
-            average(5, 0xFF8C8C8C)
-            average(10, 0xFFFAAD14)
-        }
-        interaction {
-            enableCrosshair = true
+private fun requestZoomIn() {
+    viewportRequest = ChartViewportRequest(
+        sequence = viewportRequest.sequence + 1,
+        command = ChartViewportCommand.ZOOM_IN,
+    )
+}
+
+override fun body(): ViewBuilder {
+    val page = this
+    return {
+        StockChart({ page.candles }) {
+            attr {
+                flex(1f)
+                preset = StockThemePreset.DARK
+                priceDisplayMode = StockPriceDisplayMode.CANDLE
+                mainIndicator = StockMainIndicator.MA
+                firstPane {
+                    show = true
+                    indicator = StockAuxiliaryIndicator.VOLUME
+                    heightRatio = 0.22f
+                }
+                secondPane {
+                    show = true
+                    indicator = StockAuxiliaryIndicator.MACD
+                    heightRatio = 0.22f
+                }
+                viewportRequest = page.viewportRequest
+                interaction {
+                    enableCrosshair = true
+                }
+            }
         }
     }
 }
 ```
 
-`StockChart` 只消费当前周期的 OHLCV 数据与图表配置。日 K、周 K、月 K、分钟周期等 Tab/下拉选择由调用方持有；切换周期时更新传入的 `observableList`。专业 K 线默认支持点击/长按查看、水平平移、双指缩放和双击复位，成交量数据全部为空时不会绘制副图。
+`StockChart` 只消费当前周期的 OHLCV 数据与图表配置。日 K、周 K、月 K、分钟周期等 Tab/下拉控件及其状态由调用方持有；切换周期时更新传入的 `observableList`。设备方向同样由宿主负责：示例中的“横屏”操作应向宿主发出方向切换请求，而不是调用图表库中的平台 API。`ChartViewportRequest` 通过递增 `sequence` 下发一次性的缩放、平移或复位命令；主图与两个副图共享同一水平视口。专业 K 线默认支持点击/长按查看、水平平移、双指缩放和双击复位。
 
 运行 `androidApp`、`iosApp` 或 `ohosApp` 后进入默认 `router` 页面。Demo 覆盖折线 / 柱状 / 条形 / 面积 / 饼  / 散点 / 雷达 / 股票等图表。
 
