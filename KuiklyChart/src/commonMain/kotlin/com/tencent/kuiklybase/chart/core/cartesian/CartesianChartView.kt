@@ -46,8 +46,10 @@ abstract class CartesianChartView<A : SeriesCartesianChartAttr>(
         val data = visibleSeries()
         val bounds = computeDefaultViewport(data)
         val changed = data != lastSeriesSnapshot
+        val hadSnapshot = lastSeriesSnapshot != null
         lastSeriesSnapshot = data
         applyViewportBounds(bounds, changed)
+        if (changed && hadSnapshot) notifyDataChangedForAnimation()
     }
 
     protected fun drawChartAxes(

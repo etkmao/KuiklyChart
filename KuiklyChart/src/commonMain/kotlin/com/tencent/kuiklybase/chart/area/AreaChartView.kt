@@ -48,6 +48,8 @@ class AreaChartView(seriesProvider: () -> ObservableList<ChartSeries>) :
             showPoints = attr.showPoints,
             pointRadius = attr.pointRadius,
             mode = attr.mode,
+            progress = animationProgress(),
+            alpha = animationAlpha(),
         )
     }
 }

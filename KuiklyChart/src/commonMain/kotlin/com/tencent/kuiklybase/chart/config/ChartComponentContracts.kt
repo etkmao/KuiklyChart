@@ -4,6 +4,7 @@ import com.tencent.kuikly.core.base.ComposeAttr
 import com.tencent.kuikly.core.base.ComposeEvent
 import com.tencent.kuikly.core.reactive.handler.observable
 import com.tencent.kuikly.core.reactive.handler.observableList
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationConfig
 import com.tencent.kuiklybase.chart.model.ChartDataPoint
 import com.tencent.kuiklybase.chart.model.ChartSelection
 import com.tencent.kuiklybase.chart.model.ChartSlice
@@ -32,12 +33,14 @@ open class CartesianChartAttr : ComposeAttr() {
     val grid = ChartGridConfig()
     val theme = ChartThemeOptions()
     val interaction = ChartInteractionConfig()
+    val animation = ChartAnimationConfig()
 
     fun xAxis(block: ChartAxisConfig.() -> Unit) = xAxis.apply(block)
     fun yAxis(block: ChartAxisConfig.() -> Unit) = yAxis.apply(block)
     fun grid(block: ChartGridConfig.() -> Unit) = grid.apply(block)
     fun theme(block: ChartThemeOptions.() -> Unit) = theme.apply(block)
     fun interaction(block: ChartInteractionConfig.() -> Unit) = interaction.apply(block)
+    fun animation(block: ChartAnimationConfig.() -> Unit) = animation.apply(block)
 }
 
 /** 带系列图例的笛卡尔图 Attr（折线 / 柱 / 面积 / 散点）。K 线不继承本类。 */
@@ -388,10 +391,12 @@ open class PolarChartAttr : ComposeAttr() {
     val legend = ChartLegendConfig()
     val theme = ChartThemeOptions()
     val interaction = TapInteractionConfig()
+    val animation = ChartAnimationConfig()
 
     fun legend(block: ChartLegendConfig.() -> Unit) = legend.apply(block)
     fun theme(block: ChartThemeOptions.() -> Unit) = theme.apply(block)
     fun interaction(block: TapInteractionConfig.() -> Unit) = interaction.apply(block)
+    fun animation(block: ChartAnimationConfig.() -> Unit) = animation.apply(block)
 }
 
 class PieChartAttr : PolarChartAttr() {

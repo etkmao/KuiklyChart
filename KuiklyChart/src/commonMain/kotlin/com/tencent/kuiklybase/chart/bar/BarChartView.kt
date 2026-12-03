@@ -44,6 +44,7 @@ class BarChartView(seriesProvider: () -> ObservableList<ChartSeries>) :
         useCategoryHit = !config.horizontal
         useStackedHit = config.stacked
         val theme = config.theme.resolved()
+        val progress = animationProgress()
         ChartCanvasRenderer.drawGrid(context, layout, viewport, theme, config.grid.show)
         drawChartAxes(context, layout, viewport, series, horizontal = config.horizontal)
         when {
@@ -52,14 +53,19 @@ class BarChartView(seriesProvider: () -> ObservableList<ChartSeries>) :
                 showLabel = config.label.show,
                 stacked = config.stacked,
                 showTotalLabel = config.showTotalLabel,
+                progress = progress,
+                alpha = animationAlpha(),
             )
             config.stacked -> ChartCanvasRenderer.drawStackedBarSeries(
                 context, layout, viewport, series, theme, selection,
                 showTotalLabel = config.showTotalLabel,
+                progress = progress,
             )
             else -> ChartCanvasRenderer.drawBarSeries(
                 context, layout, viewport, series, theme, selection,
                 showLabel = config.label.show,
+                progress = progress,
+                alpha = animationAlpha(),
             )
         }
     }

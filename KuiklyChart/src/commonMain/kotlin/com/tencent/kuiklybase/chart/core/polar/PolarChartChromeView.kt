@@ -8,11 +8,16 @@ import com.tencent.kuikly.core.base.event.layoutFrameDidChange
 import com.tencent.kuikly.core.directives.vif
 import com.tencent.kuikly.core.layout.FlexDirection
 import com.tencent.kuikly.core.reactive.handler.observable
+import com.tencent.kuikly.core.timer.clearTimeout
+import com.tencent.kuikly.core.timer.setTimeout
 import com.tencent.kuikly.core.views.Canvas
 import com.tencent.kuikly.core.views.ContextApi
 import com.tencent.kuikly.core.views.Text
 import com.tencent.kuikly.core.views.View
 import com.tencent.kuiklybase.chart.config.PolarChartAttr
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationMode
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimator
+import com.tencent.kuiklybase.chart.core.animation.chartAlphaWithProgress
 import com.tencent.kuiklybase.chart.core.toChartColor
 
 /**
@@ -26,6 +31,72 @@ abstract class PolarChartChromeView<A : PolarChartAttr, E : ComposeEvent> :
     protected var canvasHeight by observable(0f)
     protected var canvasOffsetX by observable(0f)
     protected var canvasOffsetY by observable(0f)
+
+    private var animateFraction by observable(1f)
+    private var hasPlayedEntrance = false
+    private val animator by lazy {
+        ChartAnimator(
+            schedule = { delayMs, block -> this.setTimeout(delayMs) { block() } },
+            cancel = { ref -> this.clearTimeout(ref) },
+            onProgress = { animateFraction = it },
+        )
+    }
+
+    /** 当前帧绘制应使用的动画进度；未开启动画时恒为 1。 */
+    protected fun animationProgress(): Float = attr.animation.resolvedProgress(animateFraction)
+
+    /** 当前动画模式；默认 NONE。 */
+    protected val animationMode: ChartAnimationMode get() = attr.animation.mode
+
+    /**
+     * FADE 模式下使用的整体不透明度；非 FADE 模式或未开启动画时恒为 1。
+     * 与 [animationProgress] 互斥使用：FADE 不再缩放几何，只降低透明。
+     */
+    protected fun animationAlpha(): Float {
+        if (!attr.animation.shouldAnimate()) return 1f
+        if (attr.animation.mode != ChartAnimationMode.FADE) return 1f
+        return chartAlphaWithProgress(animateFraction)
+    }
+
+    /** 从 0 重新播放动画；配置未启用时直接落位。 */
+    protected fun replayAnimation() {
+        if (!attr.animation.shouldAnimate()) {
+            animateFraction = 1f
+            return
+        }
+        animator.start(attr.animation.durationMs, attr.animation.easing)
+    }
+
+    /** 打断进行中的动画，保留当前帧状态。 */
+    protected fun cancelAnimation() {
+        animator.cancel()
+    }
+
+    /**
+     * 数据变化时按配置重播动画。
+     * 子类在检测到数据快照变化后调用；`animateDataChange` 关闭时无副作用。
+     */
+    protected fun notifyDataChangedForAnimation() {
+        if (!attr.animation.enabled || !attr.animation.animateDataChange) return
+        if (hasPlayedEntrance) cancelAnimation()
+        replayAnimation()
+    }
+
+    /** 首次拿到有效画布尺寸时播放入场动画。 */
+    private fun playEntranceAnimationIfNeeded() {
+        if (hasPlayedEntrance) return
+        hasPlayedEntrance = true
+        if (!attr.animation.shouldAnimate()) {
+            animateFraction = 1f
+            return
+        }
+        animator.start(attr.animation.durationMs, attr.animation.easing)
+    }
+
+    override fun viewWillUnload() {
+        animator.dispose()
+        super.viewWillUnload()
+    }
 
     override fun body(): ViewBuilder {
         val ctx = this
@@ -65,6 +136,7 @@ abstract class PolarChartChromeView<A : PolarChartAttr, E : ComposeEvent> :
                     Canvas({ attr { flex(1f) } }) { context, width, height ->
                         ctx.canvasWidth = width
                         ctx.canvasHeight = height
+                        if (width > 0f && height > 0f) ctx.playEntranceAnimationIfNeeded()
                         ctx.drawPolar(context, width, height)
                     }
                 }

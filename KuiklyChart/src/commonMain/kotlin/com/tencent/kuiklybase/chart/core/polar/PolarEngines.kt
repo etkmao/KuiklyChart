@@ -1,5 +1,6 @@
 package com.tencent.kuiklybase.chart.core.polar
 
+import com.tencent.kuiklybase.chart.core.animation.chartSweepWithProgress
 import com.tencent.kuiklybase.chart.model.ChartSlice
 import com.tencent.kuiklybase.chart.model.RadarDimension
 import com.tencent.kuiklybase.chart.model.RadarSeries
@@ -47,6 +48,7 @@ internal object PolarHitTester {
         startAngleDeg: Float,
         x: Float,
         y: Float,
+        progress: Float = 1f,
     ): Int? {
         val dx = x - layout.centerX
         val dy = y - layout.centerY
@@ -62,7 +64,10 @@ internal object PolarHitTester {
             .coerceAtLeast(1e-6f)
         var acc = 0f
         slices.forEachIndexed { idx, slice ->
-            val sweep = slice.value.coerceAtLeast(0f) / total * (2 * PI).toFloat()
+            val sweep = chartSweepWithProgress(
+                slice.value.coerceAtLeast(0f) / total * (2 * PI).toFloat(),
+                progress,
+            )
             if (relative >= acc && relative < acc + sweep) return idx
             acc += sweep
         }

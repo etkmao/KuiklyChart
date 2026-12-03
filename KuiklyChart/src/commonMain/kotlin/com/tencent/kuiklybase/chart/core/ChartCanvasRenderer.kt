@@ -8,6 +8,10 @@ import com.tencent.kuiklybase.chart.config.ChartTheme
 import com.tencent.kuiklybase.chart.config.StockAverageLine
 import com.tencent.kuiklybase.chart.config.ChartThresholdConfig
 import com.tencent.kuiklybase.chart.config.AreaMode
+import com.tencent.kuiklybase.chart.core.animation.chartAlphaColor
+import com.tencent.kuiklybase.chart.core.animation.chartSweepWithProgress
+import com.tencent.kuiklybase.chart.core.animation.chartXWithProgress
+import com.tencent.kuiklybase.chart.core.animation.chartYWithProgress
 import com.tencent.kuiklybase.chart.core.cartesian.CartesianLayout
 import com.tencent.kuiklybase.chart.core.cartesian.CartesianScale
 import com.tencent.kuiklybase.chart.core.cartesian.PlotRect
@@ -448,12 +452,18 @@ internal object ChartCanvasRenderer {
         showPoints: Boolean = true,
         pointRadius: Float = 4f,
         smooth: Boolean = false,
+        progress: Float = 1f,
+        alpha: Float = 1f,
     ) {
         val scale = CartesianScale(layout.plot, viewport)
+        val yRef = scale.toPixelY(0f.coerceIn(viewport.yMin, viewport.yMax))
+        val effectiveProgress = if (alpha < 1f) 1f else progress
         series.forEachIndexed { sIdx, s ->
             if (s.points.isEmpty()) return@forEachIndexed
-            val pixels = s.points.map { scale.toPixelX(it.x) to scale.toPixelY(it.y) }
-            val color = s.color.toChartColor()
+            val pixels = s.points.map {
+                scale.toPixelX(it.x) to chartYWithProgress(scale.toPixelY(it.y), yRef, effectiveProgress)
+            }
+            val color = Color(chartAlphaColor(s.color, alpha))
             ctx.beginPath()
             ctx.strokeStyle(color)
             ctx.lineWidth(theme.lineWidth)
@@ -464,8 +474,8 @@ internal object ChartCanvasRenderer {
                     val (px, py) = pixels[pIdx]
                     val selected = selection is ChartSelection.Cartesian &&
                         selection.seriesIndex == sIdx && selection.itemIndex == pIdx
-                    val fill = p.resolveColor(s.color)
-                    drawMarker(ctx, px, py, fill, if (selected) pointRadius + 2f else pointRadius, selected)
+                    val fillColor = chartAlphaColor(p.resolveColor(s.color), alpha)
+                    drawMarker(ctx, px, py, fillColor, if (selected) pointRadius + 2f else pointRadius, selected)
                 }
             }
         }
@@ -521,9 +531,12 @@ internal object ChartCanvasRenderer {
         fillBelow: Boolean,
         thresholds: List<ChartThresholdConfig>,
         annotations: List<ChartAnnotationConfig>,
+        progress: Float = 1f,
+        alpha: Float = 1f,
     ) {
         val scale = CartesianScale(layout.plot, viewport)
         val plot = layout.plot
+        val yRef = scale.toPixelY(0f.coerceIn(viewport.yMin, viewport.yMax))
 
         thresholds.forEach { t ->
             drawThreshold(ctx, scale, plot, theme, t)
@@ -533,13 +546,13 @@ internal object ChartCanvasRenderer {
             if (s.points.isEmpty()) return@forEachIndexed
             val pixels = s.points.map { p ->
                 val px = if (!p.x.isFinite() || !p.y.isFinite()) null
-                else scale.toPixelX(p.x) to scale.toPixelY(p.y)
+                else scale.toPixelX(p.x) to chartYWithProgress(scale.toPixelY(p.y), yRef, progress)
                 p to px
             }
-            val baseColor = s.color.toChartColor()
+            val baseColor = chartAlphaColor(s.color, alpha).toChartColor()
 
             if (fillBelow) {
-                drawLineFillBelow(ctx, plot, pixels, s.color, connectNulls)
+                drawLineFillBelow(ctx, plot, pixels, chartAlphaColor(s.color, alpha), connectNulls)
             }
 
             ctx.beginPath()
@@ -554,7 +567,7 @@ internal object ChartCanvasRenderer {
                     val p = entry.first
                     val selected = selection is ChartSelection.Cartesian &&
                         selection.seriesIndex == sIdx && selection.itemIndex == pIdx
-                    val fill = p.resolveColor(s.color)
+                    val fill = chartAlphaColor(p.resolveColor(s.color), alpha)
                     drawMarker(
                         ctx,
                         pos.first,
@@ -702,6 +715,8 @@ internal object ChartCanvasRenderer {
         showPoints: Boolean = false,
         pointRadius: Float = 4f,
         mode: AreaMode = AreaMode.BASIC,
+        progress: Float = 1f,
+        alpha: Float = 1f,
     ) {
         if (mode == AreaMode.POLAR) {
             drawPolarArea(ctx, layout, viewport, series, theme, selection)
@@ -713,6 +728,7 @@ internal object ChartCanvasRenderer {
         }
         val plot = layout.plot
         val scale = CartesianScale(plot, viewport)
+        val yRef = scale.toPixelY(0f.coerceIn(viewport.yMin, viewport.yMax))
         val totals = if (mode == AreaMode.PERCENT_STACKED || mode == AreaMode.STREAM) {
             val n = series.maxOfOrNull { it.points.size } ?: 0
             (0 until n).map { i ->
@@ -738,7 +754,7 @@ internal object ChartCanvasRenderer {
                         else -> prefix
                     }
                 } else 0f
-                scale.toPixelX(s.points[i].x) to scale.toPixelY(value + lower)
+                scale.toPixelX(s.points[i].x) to chartYWithProgress(scale.toPixelY(value + lower), yRef, progress)
             }
             val basePixels = values.mapIndexed { i, _ ->
                 val lower = if (stacked) {
@@ -751,9 +767,9 @@ internal object ChartCanvasRenderer {
                         else -> prefix
                     }
                 } else 0f
-                scale.toPixelX(s.points[i].x) to scale.toPixelY(lower)
+                scale.toPixelX(s.points[i].x) to chartYWithProgress(scale.toPixelY(lower), yRef, progress)
             }
-            val color = s.color.toChartColor()
+            val color = Color(chartAlphaColor(s.color, alpha))
             ctx.beginPath()
             val first = pixels.first()
             ctx.moveTo(first.first, if (stacked) basePixels.first().second else plot.bottom)
@@ -800,8 +816,8 @@ internal object ChartCanvasRenderer {
                     selection.seriesIndex == sIdx && selection.itemIndex == pIdx
                 if (showPoints || selected) {
                     val (px, py) = pixels[pIdx]
-                    val fill = p.resolveColor(s.color)
-                    drawMarker(ctx, px, py, fill, if (selected) pointRadius + 2f else pointRadius, selected)
+                    val fillColor = chartAlphaColor(p.resolveColor(s.color), alpha)
+                    drawMarker(ctx, px, py, fillColor, if (selected) pointRadius + 2f else pointRadius, selected)
                 }
             }
         }
@@ -858,9 +874,12 @@ internal object ChartCanvasRenderer {
         selection: ChartSelection?,
         showLabel: Boolean,
         grouped: Boolean = true,
+        progress: Float = 1f,
+        alpha: Float = 1f,
     ) {
         val plot = layout.plot
         val scale = CartesianScale(plot, viewport)
+        val effectiveProgress = if (alpha < 1f) 1f else progress
         if (series.isEmpty()) return
         val categories = series.first().points.size
         if (categories == 0) return
@@ -876,15 +895,15 @@ internal object ChartCanvasRenderer {
                 } else {
                     cx - barWidth / 2f
                 }
-                val barTop = scale.toPixelY(p.y)
                 val barBottom = scale.toPixelY(0f.coerceAtLeast(viewport.yMin))
+                val barTop = chartYWithProgress(scale.toPixelY(p.y), barBottom, effectiveProgress)
                 val selected = selection is ChartSelection.Cartesian &&
                     selection.seriesIndex == sIdx && selection.itemIndex == pIdx
-                val fill = p.resolveColor(s.color)
-                ctx.fillStyle(fill.toChartColor())
+                val fillColor = chartAlphaColor(p.resolveColor(s.color), alpha)
+                ctx.fillStyle(fillColor.toChartColor())
                 ctx.fillRect(barLeft, barTop, barWidth, (barBottom - barTop).coerceAtLeast(1f))
                 if (selected) {
-                    strokeRect(ctx, barLeft, barTop, barWidth, (barBottom - barTop).coerceAtLeast(1f), fill)
+                    strokeRect(ctx, barLeft, barTop, barWidth, (barBottom - barTop).coerceAtLeast(1f), fillColor)
                 }
                 if (showLabel) {
                     ctx.font(theme.fontSize - 1f)
@@ -904,6 +923,7 @@ internal object ChartCanvasRenderer {
         theme: ChartTheme,
         selection: ChartSelection?,
         showTotalLabel: Boolean,
+        progress: Float = 1f,
     ) {
         val plot = layout.plot
         val scale = CartesianScale(plot, viewport)
@@ -913,14 +933,15 @@ internal object ChartCanvasRenderer {
         for (cIdx in 0 until categories) {
             var stackBase = 0f
             var total = 0f
+            val stackRef = scale.toPixelY(0f.coerceIn(viewport.yMin, viewport.yMax))
             series.forEachIndexed { sIdx, s ->
                 val p = s.points.getOrNull(cIdx) ?: return@forEachIndexed
                 val cx = scale.toPixelX(p.x)
                 val barLeft = cx - barWidth / 2f
-                val barBottom = scale.toPixelY(stackBase)
+                val barBottom = chartYWithProgress(scale.toPixelY(stackBase), stackRef, progress)
                 stackBase += p.y
                 total += p.y
-                val barTop = scale.toPixelY(stackBase)
+                val barTop = chartYWithProgress(scale.toPixelY(stackBase), stackRef, progress)
                 val selected = selection is ChartSelection.Cartesian &&
                     selection.seriesIndex == sIdx && selection.itemIndex == cIdx
                 val fill = p.resolveColor(s.color)
@@ -936,7 +957,7 @@ internal object ChartCanvasRenderer {
                 ctx.font(theme.fontSize - 1f)
                 ctx.fillStyle(theme.textColor.toChartColor())
                 ctx.textAlign(TextAlign.CENTER)
-                ctx.fillText(formatValue(total), cx, scale.toPixelY(stackBase) - 4f)
+                ctx.fillText(formatValue(total), cx, chartYWithProgress(scale.toPixelY(stackBase), stackRef, progress) - 4f)
             }
         }
     }
@@ -951,6 +972,8 @@ internal object ChartCanvasRenderer {
         showLabel: Boolean,
         stacked: Boolean = false,
         showTotalLabel: Boolean = true,
+        progress: Float = 1f,
+        alpha: Float = 1f,
     ) {
         val plot = layout.plot
         val scale = CartesianScale(plot, viewport)
@@ -958,6 +981,7 @@ internal object ChartCanvasRenderer {
         val categories = series.first().points.size
         if (categories == 0) return
         val groupHeight = plot.height / categories
+        val xRef = scale.toPixelX(0f.coerceIn(viewport.xMin, viewport.xMax))
         if (stacked) {
             for (cIdx in 0 until categories) {
                 var stackBase = 0f
@@ -968,13 +992,13 @@ internal object ChartCanvasRenderer {
                 val barHeight = groupHeight * 0.6f
                 series.forEachIndexed { sIdx, s ->
                     val p = s.points.getOrNull(cIdx) ?: return@forEachIndexed
-                    val barLeft = scale.toPixelX(stackBase)
+                    val barLeft = chartXWithProgress(scale.toPixelX(stackBase), xRef, progress)
                     stackBase += p.y
                     total += p.y
-                    val barRight = scale.toPixelX(stackBase)
+                    val barRight = chartXWithProgress(scale.toPixelX(stackBase), xRef, progress)
                     val selected = selection is ChartSelection.Cartesian &&
                         selection.seriesIndex == sIdx && selection.itemIndex == cIdx
-                    val fill = p.resolveColor(s.color)
+                    val fill = chartAlphaColor(p.resolveColor(s.color), alpha)
                     ctx.fillStyle(fill.toChartColor())
                     ctx.fillRect(barLeft, barTop, (barRight - barLeft).coerceAtLeast(1f), barHeight)
                     if (selected) {
@@ -987,7 +1011,7 @@ internal object ChartCanvasRenderer {
                     ctx.textAlign(TextAlign.LEFT)
                     ctx.fillText(
                         formatValue(total),
-                        scale.toPixelX(stackBase) + 4f,
+                        chartXWithProgress(scale.toPixelX(stackBase), xRef, progress) + 4f,
                         cy + theme.fontSize * 0.35f,
                     )
                 }
@@ -1001,11 +1025,11 @@ internal object ChartCanvasRenderer {
                 val cy = scale.toPixelY(p.x)
                 val groupTop = cy - groupHeight * 0.35f
                 val barTop = groupTop + barHeight * sIdx + groupHeight * 0.15f / barCount
-                val barLeft = scale.toPixelX(0f.coerceAtLeast(viewport.xMin))
-                val barRight = scale.toPixelX(p.y)
+                val barLeft = xRef
+                val barRight = chartXWithProgress(scale.toPixelX(p.y), xRef, progress)
                 val selected = selection is ChartSelection.Cartesian &&
                     selection.seriesIndex == sIdx && selection.itemIndex == pIdx
-                val fill = p.resolveColor(s.color)
+                val fill = chartAlphaColor(p.resolveColor(s.color), alpha)
                 ctx.fillStyle(fill.toChartColor())
                 ctx.fillRect(barLeft, barTop, (barRight - barLeft).coerceAtLeast(1f), barHeight)
                 if (selected) {
@@ -1029,18 +1053,22 @@ internal object ChartCanvasRenderer {
         theme: ChartTheme,
         selection: ChartSelection?,
         pointRadius: Float,
+        progress: Float = 1f,
+        alpha: Float = 1f,
     ) {
         val plot = layout.plot
         val scale = CartesianScale(plot, viewport)
+        val yRef = scale.toPixelY(0f.coerceIn(viewport.yMin, viewport.yMax))
+        val effectiveProgress = if (alpha < 1f) 1f else progress
         series.forEachIndexed { sIdx, s ->
             s.points.forEachIndexed { pIdx, p ->
                 val px = scale.toPixelX(p.x)
-                val py = scale.toPixelY(p.y)
+                val py = chartYWithProgress(scale.toPixelY(p.y), yRef, effectiveProgress)
                 val selected = selection is ChartSelection.Cartesian &&
                     selection.seriesIndex == sIdx && selection.itemIndex == pIdx
                 val radius = if (selected) pointRadius + 2f else pointRadius
-                val fill = p.resolveColor(s.color)
-                drawMarker(ctx, px, py, fill, radius, selected)
+                val fillColor = chartAlphaColor(p.resolveColor(s.color), alpha)
+                drawMarker(ctx, px, py, fillColor, radius, selected)
             }
         }
     }
@@ -1753,14 +1781,18 @@ internal object ChartCanvasRenderer {
         selection: ChartSelection?,
         theme: ChartTheme,
         showPercent: Boolean,
+        progress: Float = 1f,
+        alpha: Float = 1f,
     ) {
         val total = slices.sumOf { it.value.coerceAtLeast(0f).toDouble() }
             .toFloat()
             .coerceAtLeast(1e-6f)
+        val effectiveProgress = if (alpha < 1f) 1f else progress
         var angle = startAngleDeg * PI.toFloat() / 180f
         slices.forEachIndexed { idx, slice ->
             val safeValue = slice.value.coerceAtLeast(0f)
-            val sweep = safeValue / total * (2 * PI).toFloat()
+            val sweep = chartSweepWithProgress(safeValue / total * (2 * PI).toFloat(), effectiveProgress)
+            if (sweep <= 0f) return@forEachIndexed
             val selected = selection is ChartSelection.Slice && selection.sliceIndex == idx
             val radius = if (selected) outerRadius + 6f else outerRadius
             ctx.beginPath()
@@ -1771,7 +1803,7 @@ internal object ChartCanvasRenderer {
             ctx.arc(centerX, centerY, radius, angle, angle + sweep, false)
             ctx.arc(centerX, centerY, innerRadius, angle + sweep, angle, true)
             ctx.closePath()
-            ctx.fillStyle(slice.color.toChartColor())
+            ctx.fillStyle(Color(chartAlphaColor(slice.color, alpha)))
             ctx.fill()
             if (selected) {
                 ctx.strokeStyle(Color.WHITE)

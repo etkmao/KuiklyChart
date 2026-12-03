@@ -30,6 +30,8 @@ class PieChartView(
     var selection by observable<ChartSelection?>(null)
     private var hiddenSliceLabels by observable(emptySet<String>())
 
+    private var lastSliceSnapshot: List<ChartSlice>? = null
+
     private fun visibleSlices(): List<ChartSlice> =
         filterVisibleSlices(sliceProvider().toList(), hiddenSliceLabels)
 
@@ -47,6 +49,10 @@ class PieChartView(
 
     override fun drawPolar(context: ContextApi, width: Float, height: Float) {
         val slices = visibleSlices()
+        val hadSnapshot = lastSliceSnapshot != null
+        val dataChanged = slices != lastSliceSnapshot
+        lastSliceSnapshot = slices
+        if (dataChanged && hadSnapshot) notifyDataChangedForAnimation()
         val layout = resolveLayout(width, height)
         val theme = attr.theme.resolved()
         ChartCanvasRenderer.drawPieSlices(
@@ -60,6 +66,8 @@ class PieChartView(
             selection,
             theme,
             attr.showPercentLabel,
+            progress = animationProgress(),
+            alpha = animationAlpha(),
         )
         if (attr.centerText.isNotEmpty()) {
             context.font(14f)
@@ -77,7 +85,14 @@ class PieChartView(
         val slices = visibleSlices()
         if (slices.isEmpty() || canvasWidth <= 0f) return
         val layout = resolveLayout(canvasWidth, canvasHeight)
-        val idx = PolarHitTester.hitSlice(layout, slices, attr.startAngle, x, y) ?: return
+        val idx = PolarHitTester.hitSlice(
+            layout,
+            slices,
+            attr.startAngle,
+            x,
+            y,
+            progress = animationProgress(),
+        ) ?: return
         val slice = slices[idx]
         selection = ChartSelection.Slice(idx, slice.label)
         event.onSelectionChange?.invoke(selection)
