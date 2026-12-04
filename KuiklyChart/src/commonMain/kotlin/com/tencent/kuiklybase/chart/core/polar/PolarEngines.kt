@@ -1,5 +1,6 @@
 package com.tencent.kuiklybase.chart.core.polar
 
+import com.tencent.kuiklybase.chart.core.animation.chartSweepWithProgress
 import com.tencent.kuiklybase.chart.model.ChartSlice
 import com.tencent.kuiklybase.chart.model.RadarDimension
 import com.tencent.kuiklybase.chart.model.RadarSeries
@@ -47,6 +48,7 @@ internal object PolarHitTester {
         startAngleDeg: Float,
         x: Float,
         y: Float,
+        progress: Float = 1f,
     ): Int? {
         val dx = x - layout.centerX
         val dy = y - layout.centerY
@@ -62,7 +64,10 @@ internal object PolarHitTester {
             .coerceAtLeast(1e-6f)
         var acc = 0f
         slices.forEachIndexed { idx, slice ->
-            val sweep = slice.value.coerceAtLeast(0f) / total * (2 * PI).toFloat()
+            val sweep = chartSweepWithProgress(
+                slice.value.coerceAtLeast(0f) / total * (2 * PI).toFloat(),
+                progress,
+            )
             if (relative >= acc && relative < acc + sweep) return idx
             acc += sweep
         }
@@ -107,8 +112,10 @@ internal object PolarScale {
         x: Float,
         y: Float,
         threshold: Float = 20f,
+        progress: Float = 1f,
     ): Pair<Int, Int>? {
         if (dimensions.isEmpty() || series.isEmpty()) return null
+        val safeProgress = if (progress.isNaN() || progress <= 0f) 0f else progress.coerceAtMost(1f)
         val angleStep = (2 * PI).toFloat() / dimensions.size
         var bestHit: Pair<Int, Int>? = null
         var bestDistance = threshold
@@ -119,8 +126,8 @@ internal object PolarScale {
                     dimension.maxValue,
                 )
                 val angle = -PI.toFloat() / 2f + angleStep * dimensionIndex
-                val pointX = centerX + radius * ratio * cos(angle)
-                val pointY = centerY + radius * ratio * sin(angle)
+                val pointX = centerX + radius * ratio * safeProgress * cos(angle)
+                val pointY = centerY + radius * ratio * safeProgress * sin(angle)
                 val distance = hypot(pointX - x, pointY - y)
                 if (distance < bestDistance) {
                     bestDistance = distance

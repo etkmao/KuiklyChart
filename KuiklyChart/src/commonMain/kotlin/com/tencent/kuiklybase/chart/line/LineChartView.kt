@@ -40,6 +40,7 @@ class LineChartView(seriesProvider: () -> ObservableList<ChartSeries>) :
         series: List<ChartSeries>,
     ) {
         val theme = config.theme.resolved()
+        val progress = animationProgress()
         val hasExtras = attr.thresholds.isNotEmpty() ||
             attr.annotations.isNotEmpty() ||
             attr.fillBelow ||
@@ -54,6 +55,8 @@ class LineChartView(seriesProvider: () -> ObservableList<ChartSeries>) :
                     showPoints = config.showPoints,
                     pointRadius = config.pointRadius,
                     smooth = config.smooth,
+                    progress = progress,
+                    alpha = animationAlpha(),
                 )
             }
             return
@@ -75,6 +78,8 @@ class LineChartView(seriesProvider: () -> ObservableList<ChartSeries>) :
                 config.fillBelow,
                 config.thresholds,
                 config.annotations,
+                progress = progress,
+                alpha = animationAlpha(),
             )
         }
     }

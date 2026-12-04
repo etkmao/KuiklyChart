@@ -4,6 +4,8 @@ import com.tencent.kuikly.core.annotations.Page
 import com.tencent.kuikly.core.base.ViewBuilder
 import com.tencent.kuikly.core.reactive.handler.observableList
 import com.kuikly.kuiklychart.base.BasePager
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationMode
+import com.tencent.kuiklybase.chart.core.animation.ChartEasing
 import com.tencent.kuiklybase.chart.radar.RadarChart
 
 @Page("radar_chart_demo", supportInLocal = true)
@@ -35,8 +37,17 @@ internal class RadarChartDemoPage : BasePager() {
                         dimension("市场", 100f)
                     }
                     interaction { enableTap = true }
+                    animation { enableRadarGrowDemoAnimation() }
                 }
             }
         }
     }
+}
+
+/** 雷达图 demo：多边形顶点从圆心沿各轴向外生长，网格与坐标轴保持静态。 */
+private fun com.tencent.kuiklybase.chart.core.animation.ChartAnimationConfig.enableRadarGrowDemoAnimation() {
+    mode = ChartAnimationMode.RADAR_GROW
+    durationMs = 800
+    easing = ChartEasing.EASE_OUT
+    animateDataChange = true
 }

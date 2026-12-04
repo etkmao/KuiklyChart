@@ -19,6 +19,11 @@ import com.tencent.kuiklybase.chart.config.CartesianChartEvent
 import com.tencent.kuiklybase.chart.config.ChartTheme
 import com.tencent.kuiklybase.chart.config.ChartViewportCommand
 import com.tencent.kuiklybase.chart.config.ChartViewportRequest
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationMode
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimator
+import com.tencent.kuiklybase.chart.core.animation.ChartEasing
+import com.tencent.kuiklybase.chart.core.animation.chartAlphaWithProgress
+import com.tencent.kuiklybase.chart.core.animation.resolveAnimationProgress
 import com.tencent.kuiklybase.chart.core.toChartColor
 import com.tencent.kuiklybase.chart.model.ChartSelection
 import com.tencent.kuiklybase.chart.model.ChartViewport
@@ -52,6 +57,17 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
     protected var canvasHeight by observable(0f)
     protected var canvasOffsetX by observable(0f)
     protected var canvasOffsetY by observable(0f)
+
+    /** 动画播放中的缓动后进度；非动画时为 1。 */
+    private var animateFraction by observable(1f)
+    private var hasPlayedEntrance = false
+    private val animator by lazy {
+        ChartAnimator(
+            schedule = { delayMs, block -> this.setTimeout(delayMs) { block() } },
+            cancel = { ref -> this.clearTimeout(ref) },
+            onProgress = { animateFraction = it },
+        )
+    }
 
     private var gestureController: ChartGestureController? = null
     private var touchHandler: ChartTouchViewportHandler? = null
@@ -140,6 +156,55 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
 
     protected open fun onBeforeResetViewport() {}
 
+    /**
+     * 当前帧绘制应使用的动画进度；未开启动画、模式为 NONE 或非正时长时恒为 1。
+     * 子类在绘制时读取本值并传给渲染层，不要写入 `viewport`。
+     */
+    protected fun animationProgress(): Float = attr.animation.resolvedProgress(animateFraction)
+
+    /** 当前动画模式；默认 NONE。 */
+    protected val animationMode: ChartAnimationMode get() = attr.animation.mode
+
+    /**
+     * FADE 模式下使用的整体不透明度；非 FADE 模式或未开启动画时恒为 1。
+     * 与 [animationProgress] 互斥使用：FADE 不再缩放几何，只降低透明。
+     */
+    protected fun animationAlpha(): Float {
+        if (!attr.animation.shouldAnimate()) return 1f
+        if (attr.animation.mode != ChartAnimationMode.FADE) return 1f
+        return chartAlphaWithProgress(animateFraction)
+    }
+
+    /** 从 0 重新播放动画；配置未启用时直接落位。 */
+    protected fun replayAnimation() {
+        if (!attr.animation.shouldAnimate()) {
+            animateFraction = 1f
+            return
+        }
+        animator.start(attr.animation.durationMs, attr.animation.easing)
+    }
+
+    /** 首次展示时播放；只生效一次，除非数据变化触发重播。 */
+    protected fun playEntranceAnimationIfNeeded() {
+        if (hasPlayedEntrance) return
+        hasPlayedEntrance = true
+        replayAnimation()
+    }
+
+    /** 打断进行中的动画，保留当前帧状态。 */
+    protected fun cancelAnimation() {
+        animator.cancel()
+    }
+
+    private fun notifyAnimationDataChanged() {
+        if (!attr.animation.enabled || !attr.animation.animateDataChange) return
+        if (hasPlayedEntrance) cancelAnimation()
+        replayAnimation()
+    }
+
+    /** 数据发生变化时按配置重播动画。 */
+    protected fun notifyDataChangedForAnimation() = notifyAnimationDataChanged()
+
     protected fun ensureGestureReady() {
         if (gestureController == null || touchHandler == null) {
             bindGestureController()
@@ -153,6 +218,7 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
             defaultViewport = dataBounds,
             onViewportChanged = { newViewport ->
                 hasUserViewportOverride = true
+                cancelAnimation()
                 viewport = newViewport
                 reconcileSelectionOverlay(newViewport)
                 event.onViewportChange?.invoke(newViewport)
@@ -223,6 +289,7 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
     }
 
     override fun viewWillUnload() {
+        animator.dispose()
         viewportCommandDrainScheduler.deactivate()
         viewportCommandQueue?.close()
         viewportCommandQueue = null
@@ -291,6 +358,7 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
                             ctx.touchHandler?.onNativePan(params.state, params.x, params.y)
                         }
                         touchDown { params ->
+                            ctx.cancelAnimation()
                             ctx.ensureGestureReady()
                             ctx.touchHandler?.onTouchDown(params)
                         }
@@ -306,6 +374,7 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
                         ctx.canvasHeight = height
                         ctx.syncDataFromProvider()
                         ctx.viewportCommandQueue?.offer(ctx.attr.viewportRequest)
+                        if (width > 0f && height > 0f) ctx.playEntranceAnimationIfNeeded()
                         val layout = CartesianLayoutEngine.compute(width, height)
                         val currentViewport = ctx.viewport
                         ctx.drawPlot(context, width, height, layout, currentViewport, ctx.selection)

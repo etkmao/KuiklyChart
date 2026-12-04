@@ -32,6 +32,8 @@ class ScatterChartView(seriesProvider: () -> ObservableList<ChartSeries>) :
         ChartCanvasRenderer.drawScatterSeries(
             context, layout, viewport, series, theme, selection,
             pointRadius = attr.pointRadius,
+            progress = animationProgress(),
+            alpha = animationAlpha(),
         )
     }
 }

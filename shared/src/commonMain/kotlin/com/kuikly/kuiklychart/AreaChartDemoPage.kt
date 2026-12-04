@@ -8,6 +8,9 @@ import com.tencent.kuikly.core.views.Scroller
 import com.kuikly.kuiklychart.base.BasePager
 import com.tencent.kuiklybase.chart.area.AreaChart
 import com.tencent.kuiklybase.chart.config.AreaMode
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationConfig
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationMode
+import com.tencent.kuiklybase.chart.core.animation.ChartEasing
 
 @Page("area_chart_demo", supportInLocal = true)
 internal class AreaChartDemoPage : BasePager() {
@@ -51,6 +54,7 @@ internal class AreaChartDemoPage : BasePager() {
                                     grid { show = true }
                                     legend { show = true; interactive = true }
                                     interaction { enableTap = true; enableCrosshair = true; lockY = true }
+                                    animation { enableAreaDemoAnimation() }
                                 }
                             }
                         }
@@ -59,4 +63,12 @@ internal class AreaChartDemoPage : BasePager() {
             }
         }
     }
+}
+
+/** 面积图 demo：填充区域自基线向上生长。 */
+private fun ChartAnimationConfig.enableAreaDemoAnimation() {
+    mode = ChartAnimationMode.Y_GROW
+    durationMs = 800
+    easing = ChartEasing.EASE_OUT
+    animateDataChange = true
 }

@@ -15,6 +15,14 @@
 - 修复辅助副图 Y 轴数值在中文/宽字符标签下被画布左边界裁切的问题（统一加大 `CartesianLayoutEngine` 左边距）。
 - 修复窗格头部信息条放不下时末尾只剩孤立省略号的问题：放不下的整段会被舍弃，而不是用 `…` 占位。
 
+## 1.4.0
+
+- 发布仓库：`https://mirrors.tencent.com/repository/maven/kuikly-open/`。
+- 发布坐标：`com.tencent.kuiklybase:KuiklyChart:1.4.0-2.1.21`（标准平台）与 `com.tencent.kuiklybase:KuiklyChart:1.4.0-2.0.21-KBA-010`（鸿蒙）。
+- 新增图表入场/数据更新动画能力，支持组件：`LineChart`、`BarChart`、`AreaChart`、`ScatterChart`、`PieChart`、`DonutChart`、`RadarChart`。
+- 新增动画模式：`Y_GROW`、`X_REVEAL`、`FADE`、`RADIAL_SWEEP`、`RADAR_GROW`。
+- `LineChart`/`BarChart`/`AreaChart`/`ScatterChart`/`PieChart`/`RadarChart` Demo 页面接入动画配置，默认支持数据变更重播（`animateDataChange = true`）。
+
 ## 1.3.0
 
 - 新增双轴柱状图、瀑布图、直方图、子弹图、半环图、玫瑰图、旭日图、嵌套饼图、OHLC、股票面积图、股票折线图、Renko、Kagi 和点数图公共组件。

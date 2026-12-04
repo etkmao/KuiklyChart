@@ -4,6 +4,8 @@ import com.tencent.kuikly.core.annotations.Page
 import com.tencent.kuikly.core.base.ViewBuilder
 import com.tencent.kuikly.core.reactive.handler.observableList
 import com.kuikly.kuiklychart.base.BasePager
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationMode
+import com.tencent.kuiklybase.chart.core.animation.ChartEasing
 import com.tencent.kuiklybase.chart.scatter.ScatterChart
 
 @Page("scatter_chart_demo", supportInLocal = true)
@@ -27,6 +29,12 @@ internal class ScatterChartDemoPage : BasePager() {
                     grid { show = true }
                     pointRadius = 6f
                     legend { show = false }
+                    animation {
+                        mode = ChartAnimationMode.FADE
+                        durationMs = 600
+                        easing = ChartEasing.EASE_IN_OUT
+                        animateDataChange = true
+                    }
                 }
             }
         }
