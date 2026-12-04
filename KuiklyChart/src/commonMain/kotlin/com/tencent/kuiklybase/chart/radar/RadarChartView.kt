@@ -15,6 +15,7 @@ import com.tencent.kuikly.core.views.View
 import com.tencent.kuiklybase.chart.config.RadarChartAttr
 import com.tencent.kuiklybase.chart.config.RadarChartEvent
 import com.tencent.kuiklybase.chart.core.ChartCanvasRenderer
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationMode
 import com.tencent.kuiklybase.chart.core.cartesian.resolveTooltipPosition
 import com.tencent.kuiklybase.chart.core.polar.PolarChartChromeView
 import com.tencent.kuiklybase.chart.core.polar.PolarScale
@@ -33,6 +34,12 @@ class RadarChartView(
     private var showTooltip by observable(false)
     private var hiddenSeriesNames by observable(emptySet<String>())
 
+    private var lastSeriesSnapshot: List<RadarSeries>? = null
+
+    /** 雷达图顶点生长仅在 [ChartAnimationMode.RADAR_GROW] 下生效，其余模式保持静态几何。 */
+    private fun radarProgress(): Float =
+        if (animationMode == ChartAnimationMode.RADAR_GROW) animationProgress() else 1f
+
     private fun visibleSeries(): List<RadarSeries> =
         seriesProvider().filterNot { hiddenSeriesNames.contains(it.name) }
 
@@ -43,12 +50,18 @@ class RadarChartView(
     override fun drawPolar(context: ContextApi, width: Float, height: Float) {
         val series = visibleSeries()
         val dimensions = attr.dimensions
+        val hadSnapshot = lastSeriesSnapshot != null
+        val dataChanged = series != lastSeriesSnapshot
+        lastSeriesSnapshot = series
+        if (dataChanged && hadSnapshot) notifyDataChangedForAnimation()
         val radius = minOf(width, height) * 0.35f
         val cx = width / 2f
         val cy = height / 2f
         ChartCanvasRenderer.drawRadar(
             context, cx, cy, radius,
             dimensions, series, attr.theme.resolved(), selection,
+            progress = radarProgress(),
+            alpha = animationAlpha(),
         )
     }
 
@@ -61,6 +74,7 @@ class RadarChartView(
         val cy = canvasHeight / 2f
         val (sIdx, dimIdx) = PolarScale.hitRadarPoint(
             cx, cy, radius, dimensions, series, x, y,
+            progress = radarProgress(),
         ) ?: return
         val label = dimensions.getOrNull(dimIdx)?.label
         val value = series.getOrNull(sIdx)?.values?.getOrNull(dimIdx)

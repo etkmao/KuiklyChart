@@ -112,8 +112,10 @@ internal object PolarScale {
         x: Float,
         y: Float,
         threshold: Float = 20f,
+        progress: Float = 1f,
     ): Pair<Int, Int>? {
         if (dimensions.isEmpty() || series.isEmpty()) return null
+        val safeProgress = if (progress.isNaN() || progress <= 0f) 0f else progress.coerceAtMost(1f)
         val angleStep = (2 * PI).toFloat() / dimensions.size
         var bestHit: Pair<Int, Int>? = null
         var bestDistance = threshold
@@ -124,8 +126,8 @@ internal object PolarScale {
                     dimension.maxValue,
                 )
                 val angle = -PI.toFloat() / 2f + angleStep * dimensionIndex
-                val pointX = centerX + radius * ratio * cos(angle)
-                val pointY = centerY + radius * ratio * sin(angle)
+                val pointX = centerX + radius * ratio * safeProgress * cos(angle)
+                val pointY = centerY + radius * ratio * safeProgress * sin(angle)
                 val distance = hypot(pointX - x, pointY - y)
                 if (distance < bestDistance) {
                     bestDistance = distance

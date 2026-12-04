@@ -1834,8 +1834,12 @@ internal object ChartCanvasRenderer {
         series: List<RadarSeries>,
         theme: ChartTheme,
         selection: ChartSelection?,
+        progress: Float = 1f,
+        alpha: Float = 1f,
     ) {
         if (dimensions.isEmpty()) return
+        val safeProgress = if (progress.isNaN() || progress <= 0f) 0f else progress.coerceAtMost(1f)
+        val safeAlpha = if (alpha.isNaN() || alpha <= 0f) 0f else alpha.coerceAtMost(1f)
         val count = dimensions.size
         val angleStep = (2 * PI).toFloat() / count
         val startAngle = -PI.toFloat() / 2f
@@ -1890,25 +1894,27 @@ internal object ChartCanvasRenderer {
                 val dim = dimensions.getOrNull(i) ?: return@forEachIndexed
                 val ratio = PolarScale.radarValueRatio(value, dim.maxValue)
                 val angle = startAngle + angleStep * i
-                val x = centerX + radius * ratio * cos(angle)
-                val y = centerY + radius * ratio * sin(angle)
+                val scaledRadius = radius * ratio * safeProgress
+                val x = centerX + scaledRadius * cos(angle)
+                val y = centerY + scaledRadius * sin(angle)
                 if (i == 0) ctx.moveTo(x, y) else ctx.lineTo(x, y)
             }
             ctx.closePath()
-            ctx.fillStyle(Color(s.color.withAlpha(fillAlpha)))
+            ctx.fillStyle(Color(s.color.withAlpha((fillAlpha * safeAlpha).toInt())))
             ctx.fill()
-            ctx.strokeStyle(Color(s.color.withAlpha(strokeAlpha)))
+            ctx.strokeStyle(Color(s.color.withAlpha((strokeAlpha * safeAlpha).toInt())))
             ctx.lineWidth(if (isSelectedSeries) theme.lineWidth + 1f else theme.lineWidth)
             ctx.stroke()
             s.values.forEachIndexed { i, value ->
                 val dim = dimensions.getOrNull(i) ?: return@forEachIndexed
                 val ratio = PolarScale.radarValueRatio(value, dim.maxValue)
                 val angle = startAngle + angleStep * i
-                val x = centerX + radius * ratio * cos(angle)
-                val y = centerY + radius * ratio * sin(angle)
+                val scaledRadius = radius * ratio * safeProgress
+                val x = centerX + scaledRadius * cos(angle)
+                val y = centerY + scaledRadius * sin(angle)
                 val selected = selection is ChartSelection.Radar &&
                     selection.seriesIndex == sIdx && selection.dimensionIndex == i
-                drawMarker(ctx, x, y, s.color, if (selected) 7f else 4f, selected)
+                drawMarker(ctx, x, y, s.color.withAlpha((0xFF * safeAlpha).toInt()), if (selected) 7f else 4f, selected)
             }
         }
     }
