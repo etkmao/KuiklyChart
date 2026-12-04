@@ -10,6 +10,8 @@ import com.kuikly.kuiklychart.base.BasePager
 import com.tencent.kuiklybase.chart.config.ChartAnnotationConfig
 import com.tencent.kuiklybase.chart.config.ChartInteractionConfig
 import com.tencent.kuiklybase.chart.config.ChartThresholdConfig
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationMode
+import com.tencent.kuiklybase.chart.core.animation.ChartEasing
 import com.tencent.kuiklybase.chart.line.LineChart
 import com.tencent.kuiklybase.chart.model.ChartSeries
 
@@ -82,6 +84,7 @@ internal class LineChartDemoPage : BasePager() {
                         grid { show = true }
                         legend { show = false }
                         interaction { enableLineDemoInteraction() }
+                        animation { enableGrowDemoAnimation() }
                         tooltip {
                             formatter { context ->
                                 "${context.label} · ${context.items.firstOrNull()?.point?.y ?: "-"}"
@@ -109,6 +112,7 @@ internal class LineChartDemoPage : BasePager() {
                         grid { show = true }
                         legend { show = false }
                         interaction { enableLineDemoInteraction() }
+                        animation { enableGrowDemoAnimation() }
                     }
                 }
             }
@@ -134,6 +138,7 @@ internal class LineChartDemoPage : BasePager() {
                             interactive = true
                         }
                         interaction { enableLineDemoInteraction() }
+                        animation { enableGrowDemoAnimation() }
                         tooltip { sharedByX = true }
                     }
                 }
@@ -157,6 +162,7 @@ internal class LineChartDemoPage : BasePager() {
                         grid { show = true }
                         legend { show = false }
                         interaction { enableLineDemoInteraction() }
+                        animation { enableGrowDemoAnimation() }
                         thresholds {
                             add(
                                 ChartThresholdConfig(
@@ -190,6 +196,7 @@ internal class LineChartDemoPage : BasePager() {
                         grid { show = true }
                         legend { show = false }
                         interaction { enableLineDemoInteraction() }
+                        animation { enableGrowDemoAnimation() }
                     }
                 }
             }
@@ -213,6 +220,7 @@ internal class LineChartDemoPage : BasePager() {
                         grid { show = true }
                         legend { show = false }
                         interaction { enableLineDemoInteraction() }
+                        animation { enableGrowDemoAnimation() }
                     }
                 }
             }
@@ -235,6 +243,7 @@ internal class LineChartDemoPage : BasePager() {
                         grid { show = true }
                         legend { show = true }
                         interaction { enableLineDemoInteraction() }
+                        animation { enableGrowDemoAnimation() }
                         annotations {
                             add(
                                 ChartAnnotationConfig(
@@ -268,4 +277,12 @@ private fun ChartInteractionConfig.enableLineDemoInteraction() {
     lockY = true
     initialVisibleRatio = 1f
     clampToData = false
+}
+
+/** 折线图 demo 统一的入场动画：数据图元自基线向上生长。 */
+private fun com.tencent.kuiklybase.chart.core.animation.ChartAnimationConfig.enableGrowDemoAnimation() {
+    mode = ChartAnimationMode.Y_GROW
+    durationMs = 800
+    easing = ChartEasing.EASE_OUT
+    animateDataChange = true
 }

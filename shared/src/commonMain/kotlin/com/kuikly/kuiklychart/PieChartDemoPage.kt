@@ -12,6 +12,8 @@ import com.tencent.kuiklybase.chart.advanced.NestedPieSlice
 import com.tencent.kuiklybase.chart.advanced.RoseChart
 import com.tencent.kuiklybase.chart.advanced.SunburstChart
 import com.tencent.kuiklybase.chart.advanced.SunburstNode
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationMode
+import com.tencent.kuiklybase.chart.core.animation.ChartEasing
 import com.tencent.kuiklybase.chart.model.ChartSlice
 import com.tencent.kuiklybase.chart.pie.DonutChart
 import com.tencent.kuiklybase.chart.pie.PieChart
@@ -52,6 +54,7 @@ internal class PieChartDemoPage : BasePager() {
                             showPercentLabel = true
                             legend { show = true; interactive = true }
                             interaction { enableTap = true }
+                            animation { enableSweepDemoAnimation() }
                         }
                     }
                 }
@@ -66,6 +69,7 @@ internal class PieChartDemoPage : BasePager() {
                             showPercentLabel = true
                             legend { show = true; interactive = true }
                             interaction { enableTap = true }
+                            animation { enableSweepDemoAnimation() }
                         }
                     }
                 }
@@ -95,10 +99,19 @@ internal class PieChartDemoPage : BasePager() {
                             showPercentLabel = true
                             legend { show = true; interactive = true }
                             interaction { enableTap = true }
+                            animation { enableSweepDemoAnimation() }
                         }
                     }
                 }
             }
         }
     }
+}
+
+/** 饼图 demo：扇区从起始角度向前扫出。 */
+private fun com.tencent.kuiklybase.chart.core.animation.ChartAnimationConfig.enableSweepDemoAnimation() {
+    mode = ChartAnimationMode.RADIAL_SWEEP
+    durationMs = 900
+    easing = ChartEasing.EASE_OUT
+    animateDataChange = true
 }

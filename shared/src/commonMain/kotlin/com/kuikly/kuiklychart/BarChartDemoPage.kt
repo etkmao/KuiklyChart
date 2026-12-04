@@ -15,6 +15,9 @@ import com.tencent.kuiklybase.chart.advanced.HistogramChart
 import com.tencent.kuiklybase.chart.advanced.WaterfallChart
 import com.tencent.kuiklybase.chart.advanced.WaterfallPoint
 import com.tencent.kuiklybase.chart.bar.BarChart
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationConfig
+import com.tencent.kuiklybase.chart.core.animation.ChartAnimationMode
+import com.tencent.kuiklybase.chart.core.animation.ChartEasing
 import com.tencent.kuiklybase.chart.model.ChartDataPoint
 import com.tencent.kuiklybase.chart.model.ChartSeries
 
@@ -69,6 +72,7 @@ internal class BarChartDemoPage : BasePager() {
                             label { show = true }
                             legend { show = false }
                             interaction { enableTap = true }
+                            animation { enableGrowDemoAnimation() }
                         }
                     }
                 }
@@ -81,6 +85,7 @@ internal class BarChartDemoPage : BasePager() {
                             label { show = false }
                             legend { show = true; interactive = true }
                             interaction { enableTap = true }
+                            animation { enableGrowDemoAnimation() }
                         }
                     }
                 }
@@ -94,6 +99,7 @@ internal class BarChartDemoPage : BasePager() {
                             showTotalLabel = true
                             legend { show = true; interactive = true }
                             interaction { enableTap = true }
+                            animation { enableGrowDemoAnimation() }
                         }
                     }
                 }
@@ -107,6 +113,7 @@ internal class BarChartDemoPage : BasePager() {
                             showTotalLabel = false
                             legend { show = true; interactive = true }
                             interaction { enableTap = true }
+                            animation { enableGrowDemoAnimation() }
                         }
                     }
                 }
@@ -120,6 +127,7 @@ internal class BarChartDemoPage : BasePager() {
                             label { show = true }
                             legend { show = false }
                             interaction { enableTap = true }
+                            animation { enableXRevealDemoAnimation() }
                         }
                     }
                 }
@@ -156,4 +164,20 @@ internal class BarChartDemoPage : BasePager() {
             )
         }
     }
+}
+
+/** 柱状图 demo：数据图元自基线向上生长。 */
+private fun ChartAnimationConfig.enableGrowDemoAnimation() {
+    mode = ChartAnimationMode.Y_GROW
+    durationMs = 700
+    easing = ChartEasing.EASE_OUT
+    animateDataChange = true
+}
+
+/** 横向柱状图 demo：数据沿 X 轴从左向右展开。 */
+private fun ChartAnimationConfig.enableXRevealDemoAnimation() {
+    mode = ChartAnimationMode.X_REVEAL
+    durationMs = 700
+    easing = ChartEasing.EASE_IN_OUT
+    animateDataChange = true
 }
