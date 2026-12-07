@@ -7,6 +7,7 @@ import com.tencent.kuikly.core.base.ViewContainer
 import com.tencent.kuikly.core.base.event.layoutFrameDidChange
 import com.tencent.kuikly.core.directives.vif
 import com.tencent.kuikly.core.layout.FlexDirection
+import com.tencent.kuikly.core.reactive.ReactiveObserver
 import com.tencent.kuikly.core.reactive.handler.observable
 import com.tencent.kuikly.core.timer.clearTimeout
 import com.tencent.kuikly.core.timer.setTimeout
@@ -32,8 +33,10 @@ abstract class PolarChartChromeView<A : PolarChartAttr, E : ComposeEvent> :
     protected var canvasOffsetX by observable(0f)
     protected var canvasOffsetY by observable(0f)
 
-    private var animateFraction by observable(1f)
+    private var animateFraction by observable(0f)
     private var hasPlayedEntrance = false
+    private var animationRequest = 0
+    private var animationDisposed = false
     private val animator by lazy {
         ChartAnimator(
             schedule = { delayMs, block -> this.setTimeout(delayMs) { block() } },
@@ -60,11 +63,12 @@ abstract class PolarChartChromeView<A : PolarChartAttr, E : ComposeEvent> :
 
     /** 从 0 重新播放动画；配置未启用时直接落位。 */
     protected fun replayAnimation() {
-        if (!attr.animation.shouldAnimate()) {
-            animateFraction = 1f
-            return
+        val request = ++animationRequest
+        ReactiveObserver.addLazyTaskUtilEndCollectDependency {
+            if (animationDisposed || request != animationRequest) return@addLazyTaskUtilEndCollectDependency
+            if (!attr.animation.shouldAnimate()) animator.finish()
+            else animator.start(attr.animation.durationMs, attr.animation.easing)
         }
-        animator.start(attr.animation.durationMs, attr.animation.easing)
     }
 
     /** 打断进行中的动画，保留当前帧状态。 */
@@ -78,7 +82,6 @@ abstract class PolarChartChromeView<A : PolarChartAttr, E : ComposeEvent> :
      */
     protected fun notifyDataChangedForAnimation() {
         if (!attr.animation.enabled || !attr.animation.animateDataChange) return
-        if (hasPlayedEntrance) cancelAnimation()
         replayAnimation()
     }
 
@@ -86,14 +89,12 @@ abstract class PolarChartChromeView<A : PolarChartAttr, E : ComposeEvent> :
     private fun playEntranceAnimationIfNeeded() {
         if (hasPlayedEntrance) return
         hasPlayedEntrance = true
-        if (!attr.animation.shouldAnimate()) {
-            animateFraction = 1f
-            return
-        }
-        animator.start(attr.animation.durationMs, attr.animation.easing)
+        replayAnimation()
     }
 
     override fun viewWillUnload() {
+        animationDisposed = true
+        animationRequest += 1
         animator.dispose()
         super.viewWillUnload()
     }

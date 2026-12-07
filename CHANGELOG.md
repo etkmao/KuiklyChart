@@ -15,6 +15,12 @@
 - 修复辅助副图 Y 轴数值在中文/宽字符标签下被画布左边界裁切的问题（统一加大 `CartesianLayoutEngine` 左边距）。
 - 修复窗格头部信息条放不下时末尾只剩孤立省略号的问题：放不下的整段会被舍弃，而不是用 `…` 占位。
 
+## 1.4.1
+
+- 修复入场首帧先完整显示再生长：初始绘制从零进度开始，ChartAnimator.start 同步输出零进度；图表回放在 Core 依赖收集完成后执行，保留 Canvas 动画订阅。
+- 修复直角图触摸或视口交互打断动画停在中间态：ChartAnimator.finish 停止帧泵并显示最终几何；卸载仍静默清理。
+- 修复 onProgress 内重播、取消或销毁的帧泵重入：代次和运行状态保护阻止旧播放轮残留调度。
+
 ## 1.4.0
 
 - 发布仓库：`https://mirrors.tencent.com/repository/maven/kuikly-open/`。

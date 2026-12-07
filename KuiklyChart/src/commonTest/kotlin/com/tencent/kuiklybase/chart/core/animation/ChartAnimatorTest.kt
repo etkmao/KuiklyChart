@@ -66,14 +66,14 @@ class ChartAnimatorTest {
     }
 
     @Test
-    fun start_firstFrameDoesNotReportImmediately() {
+    fun start_firstFrameReportsZeroImmediately() {
         val clock = FakeClock()
         val seen = mutableListOf<Float>()
         val subject = animator(clock) { seen += it }
 
         subject.start(durationMs = 100, easing = ChartEasing.LINEAR)
 
-        assertTrue(seen.isEmpty(), "progress must not be emitted before the first tick")
+        assertEquals(listOf(0f), seen, "entrance starts at zero before the first tick")
         assertTrue(subject.isRunning)
     }
 
@@ -165,6 +165,77 @@ class ChartAnimatorTest {
         clock.advance(200)
 
         assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun finish_stopsFramesAndReportsFinalProgress() {
+        val clock = FakeClock()
+        val seen = mutableListOf<Float>()
+        val subject = animator(clock) { seen += it }
+        subject.start(100, ChartEasing.LINEAR)
+        clock.advance(32)
+        subject.finish()
+        assertEquals(1f, seen.last())
+        assertFalse(subject.isRunning)
+        val count = seen.size
+        clock.advance(200)
+        assertEquals(count, seen.size)
+    }
+
+    @Test
+    fun cancelFromProgressCallbackCannotRestartFramePump() {
+        val clock = FakeClock()
+        lateinit var subject: ChartAnimator
+        subject = animator(clock) { progress -> if (progress > 0f) subject.cancel() }
+        subject.start(100, ChartEasing.LINEAR)
+        clock.advance(16)
+        assertFalse(subject.isRunning)
+        assertEquals(1, clock.scheduledDelays.size)
+        clock.advance(200)
+        assertEquals(1, clock.scheduledDelays.size)
+    }
+
+    @Test
+    fun restartFromProgressCallbackSchedulesOnlyTheNewGeneration() {
+        val clock = FakeClock()
+        val seen = mutableListOf<Float>()
+        var restarted = false
+        lateinit var subject: ChartAnimator
+        subject = animator(clock) { progress ->
+            seen += progress
+            if (progress > 0f && progress < 1f && !restarted) {
+                restarted = true
+                subject.start(100, ChartEasing.LINEAR)
+            }
+        }
+        subject.start(100, ChartEasing.LINEAR)
+        clock.advance(16)
+        assertEquals(0f, seen.last())
+        assertEquals(2, clock.scheduledDelays.size)
+        clock.advance(200)
+        assertEquals(1f, seen.last())
+        assertFalse(subject.isRunning)
+    }
+
+    @Test
+    fun finishFromInitialProgressDoesNotScheduleFirstFrame() {
+        val clock = FakeClock()
+        lateinit var subject: ChartAnimator
+        subject = animator(clock) { progress -> if (progress == 0f) subject.finish() }
+        subject.start(100, ChartEasing.LINEAR)
+        assertFalse(subject.isRunning)
+        assertTrue(clock.scheduledDelays.isEmpty())
+    }
+
+    @Test
+    fun disposeFromProgressCallbackDoesNotLeaveFrameCallbacks() {
+        val clock = FakeClock()
+        lateinit var subject: ChartAnimator
+        subject = animator(clock) { progress -> if (progress > 0f) subject.dispose() }
+        subject.start(100, ChartEasing.LINEAR)
+        clock.advance(16)
+        assertFalse(subject.isRunning)
+        assertEquals(1, clock.scheduledDelays.size)
     }
 
     @Test

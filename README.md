@@ -17,13 +17,13 @@ repositories {
 标准平台（Kotlin 2.1.21）：
 
 ```kotlin
-implementation("com.tencent.kuiklybase:KuiklyChart:1.4.0-2.1.21")
+implementation("com.tencent.kuiklybase:KuiklyChart:1.4.1-2.1.21")
 ```
 
 鸿蒙（Kotlin 2.0.21 KBA）：
 
 ```kotlin
-implementation("com.tencent.kuiklybase:KuiklyChart:1.4.0-2.0.21-KBA-010")
+implementation("com.tencent.kuiklybase:KuiklyChart:1.4.1-2.0.21-KBA-010")
 ```
 
 本地开发可执行：
