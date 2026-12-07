@@ -26,13 +26,15 @@ class ChartAnimator(
     private var duration = 0
     private var easing = ChartEasing.LINEAR
     private var disposed = false
+    private var running = false
 
-    val isRunning: Boolean get() = timeoutRef != null
+    val isRunning: Boolean get() = running
 
     /** 从 0 开始播放动画；已结束的动画再次调用会重新起播。 */
     fun start(durationMs: Int, easing: ChartEasing) {
         if (disposed) return
-        cancelPending()
+        cancel()
+        val currentGeneration = generation
         if (durationMs <= 0) {
             onProgress(1f)
             return
@@ -40,13 +42,23 @@ class ChartAnimator(
         this.duration = durationMs
         this.easing = easing
         startTime = nowMillis()
-        scheduleNext()
+        running = true
+        onProgress(0f)
+        scheduleNext(currentGeneration)
     }
 
     /** 停止动画，保留当前已绘制的进度。 */
     fun cancel() {
         generation += 1
+        running = false
         cancelPending()
+    }
+
+    /** 用户交互打断时停止调度并落到最终态；卸载仍使用 dispose 静默清理。 */
+    fun finish() {
+        if (disposed) return
+        cancel()
+        onProgress(1f)
     }
 
     /** 页面卸载时释放：停止动画且此后不再接受新的播放请求。 */
@@ -56,28 +68,30 @@ class ChartAnimator(
     }
 
     private fun cancelPending() {
-        timeoutRef?.let(cancel)
+        val pending = timeoutRef
         timeoutRef = null
+        pending?.let(cancel)
     }
 
-    private fun scheduleNext() {
-        val currentGeneration = generation
+    private fun scheduleNext(currentGeneration: Int) {
+        if (disposed || !running || currentGeneration != generation || timeoutRef != null) return
         timeoutRef = schedule(FRAME_DELAY_MS) {
-            if (disposed || currentGeneration != generation) return@schedule
+            if (disposed || !running || currentGeneration != generation) return@schedule
             timeoutRef = null
-            tick()
+            tick(currentGeneration)
         }
     }
 
-    private fun tick() {
+    private fun tick(currentGeneration: Int) {
         val elapsed = (nowMillis() - startTime).toFloat()
         val fraction = if (duration <= 0) 1f else sanitizeFraction(elapsed / duration)
         if (fraction >= 1f) {
+            running = false
             onProgress(1f)
             return
         }
         onProgress(easing.apply(fraction))
-        scheduleNext()
+        scheduleNext(currentGeneration)
     }
 
     private companion object {

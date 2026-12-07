@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 修复入场首帧先完整显示再生长：初始绘制从零进度开始，ChartAnimator.start 同步输出零进度；图表回放在 Core 依赖收集完成后执行，保留 Canvas 动画订阅。
+- 修复直角图触摸或视口交互打断动画停在中间态：ChartAnimator.finish 停止帧泵并显示最终几何；卸载仍静默清理。
+- 修复 onProgress 内重播、取消或销毁的帧泵重入：代次和运行状态保护阻止旧播放轮残留调度。
+
 - `StockChart` 新增浅色/深色券商主题预设、MA 均线、可选成交量副图与成交量均线，并在 Tooltip 中展示 OHLCV。
 - 笛卡尔图 X 轴刻度改为自适应规划，避免标签重叠；复合股票图仅在最底部绘制共享 X 轴。
 - 新增基于 `ChartViewportRequest` 的程序化缩放、平移与复位命令。

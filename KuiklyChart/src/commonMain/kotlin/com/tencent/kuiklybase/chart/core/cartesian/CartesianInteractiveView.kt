@@ -7,6 +7,7 @@ import com.tencent.kuikly.core.base.ViewContainer
 import com.tencent.kuikly.core.base.event.layoutFrameDidChange
 import com.tencent.kuikly.core.directives.vif
 import com.tencent.kuikly.core.layout.FlexDirection
+import com.tencent.kuikly.core.reactive.ReactiveObserver
 import com.tencent.kuikly.core.reactive.handler.observable
 import com.tencent.kuikly.core.timer.clearTimeout
 import com.tencent.kuikly.core.timer.setTimeout
@@ -59,8 +60,10 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
     protected var canvasOffsetY by observable(0f)
 
     /** 动画播放中的缓动后进度；非动画时为 1。 */
-    private var animateFraction by observable(1f)
+    private var animateFraction by observable(0f)
     private var hasPlayedEntrance = false
+    private var animationRequest = 0
+    private var animationDisposed = false
     private val animator by lazy {
         ChartAnimator(
             schedule = { delayMs, block -> this.setTimeout(delayMs) { block() } },
@@ -177,11 +180,12 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
 
     /** 从 0 重新播放动画；配置未启用时直接落位。 */
     protected fun replayAnimation() {
-        if (!attr.animation.shouldAnimate()) {
-            animateFraction = 1f
-            return
+        val request = ++animationRequest
+        ReactiveObserver.addLazyTaskUtilEndCollectDependency {
+            if (animationDisposed || request != animationRequest) return@addLazyTaskUtilEndCollectDependency
+            if (!attr.animation.shouldAnimate()) animator.finish()
+            else animator.start(attr.animation.durationMs, attr.animation.easing)
         }
-        animator.start(attr.animation.durationMs, attr.animation.easing)
     }
 
     /** 首次展示时播放；只生效一次，除非数据变化触发重播。 */
@@ -191,14 +195,14 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
         replayAnimation()
     }
 
-    /** 打断进行中的动画，保留当前帧状态。 */
+    /** 用户交互打断动画时立即显示最终几何。 */
     protected fun cancelAnimation() {
-        animator.cancel()
+        animationRequest += 1
+        animator.finish()
     }
 
     private fun notifyAnimationDataChanged() {
         if (!attr.animation.enabled || !attr.animation.animateDataChange) return
-        if (hasPlayedEntrance) cancelAnimation()
         replayAnimation()
     }
 
@@ -289,6 +293,8 @@ abstract class CartesianInteractiveView<A : CartesianChartAttr> :
     }
 
     override fun viewWillUnload() {
+        animationDisposed = true
+        animationRequest += 1
         animator.dispose()
         viewportCommandDrainScheduler.deactivate()
         viewportCommandQueue?.close()
