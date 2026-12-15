@@ -5,9 +5,9 @@ plugins {
     kotlin("native.cocoapods")
     id("com.android.library")
     id("com.google.devtools.ksp")
-    id("com.tencent.kuikly-open.kuikly")
-
 }
+
+apply(plugin = KuiklyMavenChannel.pluginId(project))
 
 val KEY_PAGE_NAME = "pageName"
 
@@ -56,8 +56,8 @@ kotlin {
     sourceSets {
         val commonMain by getting {
             dependencies {
-                implementation("com.tencent.kuikly-open:core:${Version.getKuiklyVersion()}")
-                implementation("com.tencent.kuikly-open:core-annotations:${Version.getKuiklyVersion()}")
+                implementation(KuiklyDeps.core(Version.getKuiklyVersion(project), project))
+                implementation(KuiklyDeps.annotations(Version.getKuiklyVersion(project), project))
                 // 图表组件库
                 implementation(project(":KuiklyChart"))
             }
@@ -69,7 +69,7 @@ kotlin {
         }
         val androidMain by getting {
             dependencies {
-                api("com.tencent.kuikly-open:core-render-android:${Version.getKuiklyVersion()}")
+                api(KuiklyDeps.renderAndroid(Version.getKuiklyVersion(project), project))
             }
         }
 
@@ -99,7 +99,7 @@ ksp {
 }
 
 dependencies {
-    compileOnly("com.tencent.kuikly-open:core-ksp:${Version.getKuiklyVersion()}") {
+    compileOnly(KuiklyDeps.ksp(Version.getKuiklyVersion(project), project)) {
         add("kspAndroid", this)
         add("kspIosArm64", this)
         add("kspIosX64", this)

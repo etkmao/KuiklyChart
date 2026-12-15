@@ -11,8 +11,8 @@ val groupId: String = findProperty("groupId") as? String
     ?: findProperty("GROUP_ID") as? String
     ?: "com.tencent.kuiklybase"
 val mavenRepoUrl: String = (findProperty("mavenRepoUrl") as? String)?.takeIf { it.isNotBlank() }
-    ?: (findProperty("MAVEN_REPO_URL") as? String)?.takeIf { it.isNotBlank() }
-    ?: "https://mirrors.tencent.com/repository/maven/kuikly-open/"
+    ?: (findProperty("MAVEN_REPO_URL") as? String)?.takeIf { it.isNotBlank() && !KuiklyMavenChannel.isInternal(project) }
+    ?: KuiklyMavenChannel.releaseRepoUrl(project)
 val mavenUsername: String = findProperty("mavenUsername") as? String
     ?: findProperty("MAVEN_USERNAME") as? String
     ?: ""
@@ -45,8 +45,8 @@ kotlin {
     sourceSets {
         val commonMain by getting {
             dependencies {
-                implementation("com.tencent.kuikly-open:core:${Version.getKuiklyOhosVersion()}")
-                implementation("com.tencent.kuikly-open:core-annotations:${Version.getKuiklyOhosVersion()}")
+                implementation(KuiklyDeps.core(Version.getKuiklyOhosVersion(project), project))
+                implementation(KuiklyDeps.annotations(Version.getKuiklyOhosVersion(project), project))
             }
         }
         val commonTest by getting {

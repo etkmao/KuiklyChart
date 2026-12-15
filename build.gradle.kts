@@ -9,7 +9,16 @@ plugins {
 }
 
 buildscript {
+    repositories {
+        maven { url = uri("https://mirrors.tencent.com/repository/maven/kuikly") }
+        maven { url = uri("https://mirrors.tencent.com/repository/maven/kuikly-open/") }
+        maven { url = uri("https://mirrors.tencent.com/nexus/repository/maven-tencent/") }
+        google()
+        gradlePluginPortal()
+        mavenCentral()
+        mavenLocal()
+    }
     dependencies {
-        classpath(BuildPlugin.kuikly)
+        classpath(BuildPlugin.kuikly(project))
     }
 }

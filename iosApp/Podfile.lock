@@ -6,7 +6,7 @@ PODS:
   - shared (1.0)
 
 DEPENDENCIES:
-  - OpenKuiklyIOSRender (~> 2.15.0)
+  - OpenKuiklyIOSRender (~> 2.30.0)
   - SDWebImage
   - shared (from `../shared`)
 

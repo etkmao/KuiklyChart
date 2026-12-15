@@ -44,8 +44,8 @@ kotlin {
     sourceSets {
         val commonMain by getting {
             dependencies {
-                implementation("com.tencent.kuikly-open:core:${Version.getKuiklyOhosVersion()}")
-                implementation("com.tencent.kuikly-open:core-annotations:${Version.getKuiklyOhosVersion()}")
+                implementation(KuiklyDeps.core(Version.getKuiklyOhosVersion(project), project))
+                implementation(KuiklyDeps.annotations(Version.getKuiklyOhosVersion(project), project))
                 implementation(project(":KuiklyChart"))
             }
         }
@@ -56,7 +56,7 @@ kotlin {
         }
         val androidMain by getting {
             dependencies {
-                api("com.tencent.kuikly-open:core-render-android:${Version.getKuiklyOhosVersion()}")
+                api(KuiklyDeps.renderAndroid(Version.getKuiklyOhosVersion(project), project))
             }
         }
 
@@ -86,7 +86,7 @@ ksp {
 }
 
 dependencies {
-    compileOnly("com.tencent.kuikly-open:core-ksp:${Version.getKuiklyOhosVersion()}") {
+    compileOnly(KuiklyDeps.ksp(Version.getKuiklyOhosVersion(project), project)) {
         add("kspAndroid", this)
         add("kspIosArm64", this)
         add("kspIosX64", this)

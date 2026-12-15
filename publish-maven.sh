@@ -34,6 +34,15 @@ GROUP_ID=""
 
 # Maven 仓库地址（从 gradle.properties 读取，可通过 -m 参数或环境变量 mavenUrl 覆盖）
 MAVEN_URL="${mavenUrl:-}"
+MAVEN_URL_EXPLICIT="false"
+if [ -n "${MAVEN_URL}" ]; then
+  MAVEN_URL_EXPLICIT="true"
+fi
+
+# Kuikly Maven 渠道：open/internal，默认 open
+KUIKLY_MAVEN_CHANNEL="${KUIKLY_MAVEN_CHANNEL:-}"
+KUIKLY_OPEN_REPO_URL="https://mirrors.tencent.com/repository/maven/kuikly-open/"
+KUIKLY_INTERNAL_REPO_URL="https://mirrors.tencent.com/repository/maven/kuikly"
 
 # Maven 认证（从 gradle.properties 读取，也可通过环境变量传入）
 MAVEN_USERNAME="${mavenUserName:-}"
@@ -43,6 +52,8 @@ MAVEN_PASSWORD="${mavenPassword:-}"
 KOTLIN_VERSION_LIST=""
 # 支持 ohos 的 Kotlin 版本列表（与鸿蒙工具链绑定）
 OHOS_KOTLIN_VERSION_LIST=""
+# 内网发布鸿蒙产物时临时覆盖，不写入 gradle.properties
+INTERNAL_OHOS_KOTLIN_VERSION_OVERRIDE="2.0.21-mini-009"
 
 # 默认 Kuikly Core 版本
 # publish 任务
@@ -76,6 +87,11 @@ if [ -f "${GRADLE_PROPS}" ]; then
   PROP_GROUP_ID=$(grep '^GROUP_ID=' "${GRADLE_PROPS}" 2>/dev/null | cut -d'=' -f2 || true)
   if [ -n "${PROP_GROUP_ID}" ] && [ -z "${GROUP_ID}" ]; then
     GROUP_ID="${PROP_GROUP_ID}"
+  fi
+
+  PROP_KUIKLY_MAVEN_CHANNEL=$(grep '^KUIKLY_MAVEN_CHANNEL=' "${GRADLE_PROPS}" 2>/dev/null | cut -d'=' -f2 || true)
+  if [ -n "${PROP_KUIKLY_MAVEN_CHANNEL}" ] && [ -z "${KUIKLY_MAVEN_CHANNEL}" ]; then
+    KUIKLY_MAVEN_CHANNEL="${PROP_KUIKLY_MAVEN_CHANNEL}"
   fi
 
   if [ -z "${MAVEN_URL}" ]; then
@@ -119,9 +135,11 @@ function usage() {
   echo "  -n, --module-name   指定组件模块名, 默认读取 gradle.properties 中 MODULE_NAME"
   echo "  -v, --version       指定发布版本号, 默认读取 gradle.properties 中 MAVEN_VERSION"
   echo "  -g, --group-id      指定 Group ID, 默认读取 gradle.properties 中 GROUP_ID"
+  echo "  -k, --kuikly-maven-channel 指定 Kuikly Maven 渠道 (open/internal)，默认读取 gradle.properties 中 KUIKLY_MAVEN_CHANNEL"
   echo "  -s, --snapshot      指定是否 SNAPSHOT (true/false)"
   echo "  -l, --local-repo    指定是否发布到本地 repo (true/false)"
   echo "  -m, --maven-url     指定 Maven 仓库地址"
+  echo "  -o, --internal-ohos-kotlin-version 指定内网发布时临时使用的 OHOS Kotlin 版本，默认 2.0.21-mini-009"
   echo "  -c, --clean         指定是否需要 clean 后编译 (true/false)"
   echo "  -d, --debug         是否开启 Gradle debug 模式 (true/false)"
   echo "  -h, --help          查看帮助"
@@ -184,6 +202,9 @@ function build_gradle_args() {
   fi
   if [[ -n "${GROUP_ID}" ]]; then
     args="${args} -PgroupId=${GROUP_ID}"
+  fi
+  if [[ -n "${KUIKLY_MAVEN_CHANNEL}" ]]; then
+    args="${args} -PKUIKLY_MAVEN_CHANNEL=${KUIKLY_MAVEN_CHANNEL}"
   fi
   if [[ -n "${MAVEN_URL}" ]]; then
     args="${args} -PmavenRepoUrl=${MAVEN_URL}"
@@ -310,9 +331,11 @@ while [[ "$#" -gt 0 ]]; do
   -n | --module-name) shift; MODULE_KMP="${1}" ;;
   -v | --version) shift; BASE_VERSION="${1}" ;;
   -g | --group-id) shift; GROUP_ID="${1}" ;;
+  -k | --kuikly-maven-channel) shift; KUIKLY_MAVEN_CHANNEL="$1" ;;
   -s | --snapshot) shift; PUB_ENABLE_SNAPSHOT="$1" ;;
   -l | --local-repo) shift; PUB_IS_LOCAL_REPO="$1" ;;
-  -m | --maven-url) shift; MAVEN_URL="$1" ;;
+  -m | --maven-url) shift; MAVEN_URL="$1"; MAVEN_URL_EXPLICIT="true" ;;
+  -o | --internal-ohos-kotlin-version) shift; INTERNAL_OHOS_KOTLIN_VERSION_OVERRIDE="$1" ;;
   -c | --clean) shift; NEED_CLEAN="$1" ;;
   -d | --debug) shift; DEBUG="$1" ;;
   -h | --help) usage; exit 0 ;;
@@ -320,6 +343,28 @@ while [[ "$#" -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ -z "${KUIKLY_MAVEN_CHANNEL}" ]]; then
+  KUIKLY_MAVEN_CHANNEL="open"
+fi
+
+if [[ "${KUIKLY_MAVEN_CHANNEL}" != "open" && "${KUIKLY_MAVEN_CHANNEL}" != "internal" ]]; then
+  log_error "KUIKLY_MAVEN_CHANNEL 仅支持 open/internal，当前为: ${KUIKLY_MAVEN_CHANNEL}"
+  exit 1
+fi
+
+if [[ "${KUIKLY_MAVEN_CHANNEL}" == "internal" && -n "${OHOS_KOTLIN_VERSION_LIST}" ]]; then
+  log_info "内网发布模式：OHOS Kotlin 版本临时覆盖为 ${INTERNAL_OHOS_KOTLIN_VERSION_OVERRIDE}"
+  OHOS_KOTLIN_VERSION_LIST="${INTERNAL_OHOS_KOTLIN_VERSION_OVERRIDE}"
+fi
+
+if [[ "${MAVEN_URL_EXPLICIT}" != "true" ]]; then
+  if [[ "${KUIKLY_MAVEN_CHANNEL}" == "internal" ]]; then
+    MAVEN_URL="${KUIKLY_INTERNAL_REPO_URL}"
+  elif [[ -z "${MAVEN_URL}" ]]; then
+    MAVEN_URL="${KUIKLY_OPEN_REPO_URL}"
+  fi
+fi
 
 # publishToMavenLocal does not use a configured repository.
 if [[ "${PUB_IS_LOCAL_REPO}" == 'true' ]]; then
@@ -332,6 +377,7 @@ log_info "========== ${MODULE_KMP} 发布配置 =========="
 log_info "组件模块:     ${MODULE_KMP}"
 log_info "版本号:       ${BASE_VERSION}"
 log_info "Group ID:     ${GROUP_ID:-未设置(使用 gradle.properties 配置)}"
+log_info "Kuikly渠道:   ${KUIKLY_MAVEN_CHANNEL}"
 log_info "Kotlin 版本:  ${KOTLIN_VERSION_LIST}"
 log_info "OHOS Kotlin:  ${OHOS_KOTLIN_VERSION_LIST}"
 log_info "SNAPSHOT:     ${PUB_ENABLE_SNAPSHOT:-未设置}"

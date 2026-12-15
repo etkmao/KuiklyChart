@@ -8,6 +8,8 @@ pluginManagement {
     }
     repositories {
         clear()
+        maven { url = uri("https://mirrors.tencent.com/repository/maven/kuikly") }
+        maven { url = uri("https://mirrors.tencent.com/repository/maven/kuikly-open/") }
         maven { url = uri("https://mirrors.tencent.com/nexus/repository/maven-tencent/") }
         google()
         gradlePluginPortal()
@@ -19,6 +21,8 @@ pluginManagement {
 dependencyResolutionManagement {
     repositories {
         clear()
+        maven { url = uri("https://mirrors.tencent.com/repository/maven/kuikly") }
+        maven { url = uri("https://mirrors.tencent.com/repository/maven/kuikly-open/") }
         maven { url = uri("https://mirrors.tencent.com/nexus/repository/maven-tencent/") }
         google()
         mavenCentral()
