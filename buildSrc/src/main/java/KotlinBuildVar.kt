@@ -5,6 +5,7 @@ object Version {
     private const val KUIKLY_VERSION = "2.30.0"
     private const val KOTLIN_VERSION = "2.1.21"
     private const val KOTLIN_OHOS_VERSION = "2.0.21-ohos"
+    private const val INTERNAL_KOTLIN_OHOS_VERSION = "2.0.21-mini-009"
 
     /**
      * 获取 Kuikly 版本号，版本号规则：${shortVersion}-${kotlinVersion}
@@ -34,7 +35,7 @@ object Version {
     }
 
     private fun getInternalKuiklyOhosVersion(): String {
-        return "$KUIKLY_VERSION-beta-$KOTLIN_OHOS_VERSION"
+        return "$KUIKLY_VERSION-beta-$INTERNAL_KOTLIN_OHOS_VERSION"
     }
 }
 
