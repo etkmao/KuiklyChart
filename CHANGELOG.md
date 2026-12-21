@@ -1,5 +1,8 @@
 # Changelog
 
+## Release
+https://github.com/etkmao/KuiklyChart/releases
+
 ## Unreleased
 
 - `StockChart` 新增浅色/深色券商主题预设、MA 均线、可选成交量副图与成交量均线，并在 Tooltip 中展示 OHLCV。
