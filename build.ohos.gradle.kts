@@ -7,3 +7,14 @@ plugins {
     id("com.google.devtools.ksp").version("2.0.21-1.0.27").apply(false)
 
 }
+
+allprojects {
+    repositories {
+        maven { url = uri("https://mirrors.tencent.com/repository/maven/kuikly") }
+        maven { url = uri("https://mirrors.tencent.com/repository/maven/kuikly-open/") }
+        maven { url = uri("https://mirrors.tencent.com/nexus/repository/maven-tencent/") }
+        google()
+        mavenCentral()
+        mavenLocal()
+    }
+}

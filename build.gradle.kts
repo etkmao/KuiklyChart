@@ -22,3 +22,14 @@ buildscript {
         classpath(BuildPlugin.kuikly(project))
     }
 }
+
+allprojects {
+    repositories {
+        maven { url = uri("https://mirrors.tencent.com/repository/maven/kuikly") }
+        maven { url = uri("https://mirrors.tencent.com/repository/maven/kuikly-open/") }
+        maven { url = uri("https://mirrors.tencent.com/nexus/repository/maven-tencent/") }
+        google()
+        mavenCentral()
+        mavenLocal()
+    }
+}
